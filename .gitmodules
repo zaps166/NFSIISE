@@ -1,6 +1,9 @@
-[submodule "src/Asm"]
-	path = src/Asm
+[submodule "src/asm"]
+	path = src/asm
 	url = https://github.com/zaps166/NFSIISE-ASM
-[submodule "src/Cpp"]
-	path = src/Cpp
-	url = https://github.com/zaps166/NFSIISE-CPP
+[submodule "src/third_party/toml++"]
+	path = src/third_party/toml++
+	url = https://github.com/marzer/tomlplusplus
+[submodule "src/third_party/googletest"]
+	path = src/third_party/googletest
+	url = https://github.com/google/googletest.git

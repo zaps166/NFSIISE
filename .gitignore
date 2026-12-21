@@ -1,12 +1,11 @@
 .DS_Store
-Need For Speed II SE/gamedata
-Need For Speed II SE/fedata
-Need For Speed II SE/nfs2se
-Need For Speed II SE/*.dll
-Need For Speed II SE/*.exe
-Need For Speed II SE/*.so
-src/*.o
-src/Android/.gradle
-src/Android/app/build
-src/Android/app/jni/SDL
-src/Android/app/src/main/AndroidManifest.xml
+.qtcreator/
+__pycache__/
+*.pyc
+build/
+Need For Speed II SE/*
+!Need For Speed II SE/text.*
+!Need For Speed II SE/nfs2se.desktop
+!Need For Speed II SE/nfs2se.png
+!Need For Speed II SE/open_config.bat
+src/game/NFS2SE.cpp

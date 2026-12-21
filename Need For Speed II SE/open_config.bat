@@ -1,5 +1,5 @@
 @ECHO OFF
-SET CONF="%AppData%\.nfs2se\nfs2se.conf"
+SET CONF="%AppData%\nfs2se\nfs2se.toml"
 IF EXIST %CONF% (
 	START notepad %CONF%
 ) ELSE (
