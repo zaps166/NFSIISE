@@ -685,10 +685,11 @@ void maybeInitEffect(DeviceObject* device, EffectObject* effect)
 
     if (device->rumble)
     {
-        /* Use only square force for rumble; this API is too simple to combine
-         * two forces smoothly. */
+        /* Map square and constant forces to rumble; this API is too simple to
+         * combine forces smoothly, and spring effects are not supported. */
         switch (effect->guid.a)
         {
+        case FORCE_CONSTANT:
         case FORCE_SQUARE:
             effect->effect.type = static_cast<SDL_HapticEffectType>(SDL_HAPTIC_LEFTRIGHT);
             break;
@@ -1091,6 +1092,13 @@ void setEffect(EffectObject* effect, const EffectParameters& parameters)
                 sdlPeriodic->magnitude = static_cast<std::int16_t>(sdlPeriodic->magnitude / effect->constantToSineDivider);
             }
             sdlPeriodic->direction.type = SDL_HAPTIC_CARTESIAN;
+            break;
+        }
+        case SDL_HAPTIC_LEFTRIGHT: {
+            SDL_HapticLeftRight* leftRight = &effect->effect.leftright;
+            leftRight->length = length;
+            leftRight->large_magnitude = static_cast<std::uint16_t>(nfs::win32::dinput_detail::convertForce(SDL_abs(constant->magnitude)));
+            leftRight->small_magnitude = leftRight->large_magnitude;
             break;
         }
         default:
