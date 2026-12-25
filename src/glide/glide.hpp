@@ -131,8 +131,15 @@ public:
      * destroyed (releasing its objects) or is already unusable. Caller must
      * hold deviceMutex(). */
     void discardBackend();
+    /* Rebuilds the GL backend and uploads cached textures after a context loss. */
+    void recreateBackend();
 
     bool winOpen();
+
+    /* Android pauses GL work while the activity is in the background and
+     * restores cached backend state when the context becomes current again. */
+    void suspendContext();
+    void resumeContext();
 
     void alphaBlendFunction(std::int32_t rgbDestination);
     void alphaCombine(std::int32_t other);
@@ -173,7 +180,9 @@ private:
     };
 
     bool ensureBackend(std::string& error);
+    void restoreBackendState();
     void flush();
+    void setClipState(std::int32_t minX, std::int32_t minY, std::int32_t maxX, std::int32_t maxY);
     void resetDeviceState();
 
     static constexpr std::uint32_t PALETTE_NOT_DOWNLOADED = 0;
@@ -203,7 +212,18 @@ private:
     std::uint32_t m_batchVertices = 0;
 
     std::atomic<std::uint32_t> m_overlayTextureGeneration{1};
+    std::atomic<bool> m_contextSuspended{false};
     float m_gammaValue = 1.0F;
+    std::int32_t m_blendDestination = GR_BLEND_ONE_MINUS_SRC_ALPHA;
+    bool m_depthMask = true;
+    bool m_textureEnabled = false;
+    bool m_fogEnabled = false;
+    std::array<float, 3> m_fogColor{0.0F, 0.0F, 0.0F};
+    std::int32_t m_mirrorTarget = -1;
+    std::int32_t m_clipMinX = 0;
+    std::int32_t m_clipMinY = 0;
+    std::int32_t m_clipMaxX = 640;
+    std::int32_t m_clipMaxY = 480;
 };
 
 Device& device();

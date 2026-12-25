@@ -817,6 +817,31 @@ TEST_F(DInputTest, ForceConversions)
     EXPECT_EQ(convertDuration(SDL_HAPTIC_INFINITY), SDL_HAPTIC_INFINITY);
 }
 
+TEST_F(DInputTest, AccelerometerAxisConversion)
+{
+    using nfs::win32::dinput_detail::accelerometerAxisValues;
+
+    constexpr float gravity = 9.80665F;
+    EXPECT_EQ(
+        accelerometerAxisValues({0.0F, gravity, 0.0F}, 0),
+        (std::array<std::int16_t, 3>{0, 32767, 0}));
+    EXPECT_EQ(
+        accelerometerAxisValues({0.0F, gravity, 0.0F}, 90),
+        (std::array<std::int16_t, 3>{32767, 0, 0}));
+    EXPECT_EQ(
+        accelerometerAxisValues({gravity, 0.0F, 0.0F}, 180),
+        (std::array<std::int16_t, 3>{32767, 0, 0}));
+    EXPECT_EQ(
+        accelerometerAxisValues({0.0F, gravity, 0.0F}, 270),
+        (std::array<std::int16_t, 3>{-32767, 0, 0}));
+    EXPECT_EQ(
+        accelerometerAxisValues({gravity, 0.0F, 0.0F}, 0),
+        (std::array<std::int16_t, 3>{-32767, 0, 0}));
+    EXPECT_EQ(
+        accelerometerAxisValues({0.0F, -2.0F * gravity, 2.0F * gravity}, 0),
+        (std::array<std::int16_t, 3>{0, -32767, 32767}));
+}
+
 TEST_F(DInputTest, EnumeratesTwoJoysticks)
 {
     std::uint32_t directInput = 0;
@@ -1415,6 +1440,32 @@ TEST(WindowMessageTest, AltEnterIsConsumedForAllAltKeysAndRepeats)
     SDL_QuitSubSystem(SDL_INIT_EVENTS);
 }
 
+TEST(WindowMessageTest, EscapeGeneratesKeyDownAndChar)
+{
+    ASSERT_TRUE(SDL_InitSubSystem(SDL_INIT_EVENTS));
+    SDL_FlushEvents(SDL_EVENT_FIRST, SDL_EVENT_LAST);
+
+    SDL_Event escape{};
+    escape.type = SDL_EVENT_KEY_DOWN;
+    escape.key.key = SDLK_ESCAPE;
+    escape.key.scancode = SDL_SCANCODE_ESCAPE;
+    ASSERT_TRUE(SDL_PushEvent(&escape));
+
+    nfs::abi::Msg message{};
+    ASSERT_EQ(GetMessageA_wrap(&message, nullptr, 0, 0), 1);
+    EXPECT_EQ(message.message, nfs::abi::WM_KEYDOWN);
+    EXPECT_EQ(message.wParam, 0x1BU);
+    EXPECT_EQ(message.lParam, 0x00010001U);
+
+    message = {};
+    ASSERT_EQ(GetMessageA_wrap(&message, nullptr, 0, 0), 1);
+    EXPECT_EQ(message.message, nfs::abi::WM_CHAR);
+    EXPECT_EQ(message.wParam, 0x1BU);
+    EXPECT_EQ(message.lParam, 0x00010001U);
+
+    SDL_QuitSubSystem(SDL_INIT_EVENTS);
+}
+
 class TouchInputTest : public ::testing::Test
 {
 protected:
@@ -1838,6 +1889,88 @@ TEST(ConfigTest, LoadConfigLeavesCompleteSchemaUntouched)
     std::ifstream file(path, std::ios::binary);
     const std::string actual(std::istreambuf_iterator<char>{file}, std::istreambuf_iterator<char>{});
     EXPECT_EQ(actual, text);
+
+    std::error_code error;
+    std::filesystem::remove(path, error);
+}
+
+TEST(ConfigTest, ToggleWidescreenPersistsDisplayMode)
+{
+    const std::filesystem::path path = nfs::app::configPath();
+    std::filesystem::create_directories(path.parent_path());
+
+    nfs::app::Config original{};
+    original.vsync = false;
+    original.network.port = 4000;
+    original.joystick.axes[0][5] = 9;
+    {
+        std::ofstream file(path, std::ios::binary | std::ios::trunc);
+        file << nfs::app::serializeConfig(original);
+    }
+
+    EXPECT_EQ(nfs::app::toggleWidescreenDisplayMode(), nfs::app::DISPLAY_MODE_WIDESCREEN);
+
+    {
+        std::ifstream file(path, std::ios::binary);
+        const std::string text(std::istreambuf_iterator<char>{file}, std::istreambuf_iterator<char>{});
+        std::vector<std::string> warnings;
+        const nfs::app::Config saved = nfs::app::parseConfig(text, warnings);
+        EXPECT_TRUE(warnings.empty());
+        EXPECT_EQ(saved.displayMode, nfs::app::DISPLAY_MODE_WIDESCREEN);
+        EXPECT_EQ(saved.vsync, original.vsync);
+        EXPECT_EQ(saved.network.port, original.network.port);
+        EXPECT_EQ(saved.joystick.axes[0][5], original.joystick.axes[0][5]);
+    }
+
+    EXPECT_EQ(nfs::app::toggleWidescreenDisplayMode(), nfs::app::DISPLAY_MODE_ASPECT_4_3);
+
+    {
+        std::ifstream file(path, std::ios::binary);
+        const std::string text(std::istreambuf_iterator<char>{file}, std::istreambuf_iterator<char>{});
+        std::vector<std::string> warnings;
+        const nfs::app::Config saved = nfs::app::parseConfig(text, warnings);
+        EXPECT_TRUE(warnings.empty());
+        EXPECT_EQ(saved.displayMode, nfs::app::DISPLAY_MODE_ASPECT_4_3);
+    }
+
+    std::error_code error;
+    std::filesystem::remove(path, error);
+}
+
+TEST(ConfigTest, ToggleWidescreenCreatesConfigWhenMissing)
+{
+    const std::filesystem::path path = nfs::app::configPath();
+    std::error_code error;
+    std::filesystem::remove(path, error);
+
+    EXPECT_EQ(nfs::app::toggleWidescreenDisplayMode(), nfs::app::DISPLAY_MODE_WIDESCREEN);
+    ASSERT_TRUE(std::filesystem::is_regular_file(path, error));
+
+    std::ifstream file(path, std::ios::binary);
+    const std::string text(std::istreambuf_iterator<char>{file}, std::istreambuf_iterator<char>{});
+    std::vector<std::string> warnings;
+    const nfs::app::Config saved = nfs::app::parseConfig(text, warnings);
+    EXPECT_TRUE(warnings.empty());
+    EXPECT_EQ(saved.displayMode, nfs::app::DISPLAY_MODE_WIDESCREEN);
+
+    std::filesystem::remove(path, error);
+}
+
+TEST(ConfigTest, ToggleWidescreenKeepsInvalidConfig)
+{
+    const std::filesystem::path path = nfs::app::configPath();
+    std::filesystem::create_directories(path.parent_path());
+    constexpr std::string_view INVALID = "[video\nrenderer =";
+    {
+        std::ofstream file(path, std::ios::binary | std::ios::trunc);
+        file << INVALID;
+    }
+
+    EXPECT_EQ(nfs::app::toggleWidescreenDisplayMode(), -1);
+
+    std::ifstream file(path, std::ios::binary);
+    const std::string text(std::istreambuf_iterator<char>{file}, std::istreambuf_iterator<char>{});
+    EXPECT_EQ(text, std::string(INVALID));
 
     std::error_code error;
     std::filesystem::remove(path, error);

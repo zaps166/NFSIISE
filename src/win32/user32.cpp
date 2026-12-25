@@ -1,14 +1,17 @@
 #include "win32/user32.hpp"
 
 #include "app/wrapper.hpp"
+#include "glide/glide.hpp"
 #include "platform/window.hpp"
 
 #include <atomic>
 #include <chrono>
 #include <cmath>
+#include <condition_variable>
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
+#include <deque>
 #include <mutex>
 #include <optional>
 #include <shared_mutex>
@@ -24,6 +27,39 @@ namespace nfs::win32 {
 
 std::uint32_t g_lastKeyLParam = 1;
 std::optional<nfs::abi::Msg> g_pendingMessage;
+
+#ifdef __ANDROID__
+std::mutex g_androidMessageMutex;
+std::condition_variable g_androidMessageCondition;
+std::deque<nfs::abi::Msg> g_androidMessages;
+bool g_androidQuitRequested = false;
+std::atomic<bool> g_androidForegroundPending{false};
+
+void queueAndroidMessage(const nfs::abi::Msg& message)
+{
+    {
+        const std::lock_guard lock(g_androidMessageMutex);
+        g_androidMessages.push_back(message);
+    }
+    g_androidMessageCondition.notify_one();
+}
+
+void queueAndroidFocusMessage(std::uint32_t message)
+{
+    nfs::abi::Msg focus{};
+    focus.message = message;
+    queueAndroidMessage(focus);
+}
+
+void queueAndroidQuit()
+{
+    {
+        const std::lock_guard lock(g_androidMessageMutex);
+        g_androidQuitRequested = true;
+    }
+    g_androidMessageCondition.notify_all();
+}
+#endif
 
 namespace {
 
@@ -58,6 +94,15 @@ void* g_windowProc = nullptr;
 std::mutex g_tapTimerMutex;
 std::atomic<SDL_TimerID> g_tapEnterTimerId{0};
 std::atomic<SDL_WindowID> g_focusedWindowId{0};
+
+void cancelTapEnterTimer()
+{
+    const SDL_TimerID timerId = g_tapEnterTimerId.exchange(0, std::memory_order_acq_rel);
+    if (timerId != 0)
+    {
+        SDL_RemoveTimer(timerId);
+    }
+}
 
 Uint32 tapEnterTimerCallback(void* userdata, SDL_TimerID, Uint32 interval)
 {
@@ -343,17 +388,18 @@ void updateWindowMetrics()
     nfs::app::g_windowResized = true;
 }
 
-bool keyEvent(SDL_Event& event, nfs::abi::Msg* message)
+bool keyEvent(const SDL_Event& event, nfs::abi::Msg* message)
 {
     const bool pressed = event.type == SDL_EVENT_KEY_DOWN;
+    const SDL_Keycode symbol = event.key.key;
+    const SDL_Scancode scancode = event.key.scancode;
     message->message = pressed ? nfs::abi::WM_KEYDOWN : nfs::abi::WM_KEYUP;
-    message->wParam = translateKey(event.key.key);
+    message->wParam = translateKey(symbol);
     message->lParam = 1;
 
-    const auto scancode = static_cast<std::uint32_t>(event.key.scancode);
-    if (scancode < 100)
+    if (static_cast<std::uint32_t>(scancode) < 100)
     {
-        message->lParam |= static_cast<std::uint32_t>(SDL_TO_WIN32_SCANCODE[scancode]) << 16;
+        message->lParam |= static_cast<std::uint32_t>(SDL_TO_WIN32_SCANCODE[static_cast<std::size_t>(scancode)]) << 16;
     }
 
     g_lastKeyLParam = message->lParam;
@@ -370,13 +416,200 @@ void* windowProc()
     return g_windowProc;
 }
 
+namespace {
+
+#ifdef __ANDROID__
+bool SDLCALL appEventWatch(void*, SDL_Event* event)
+{
+    switch (event->type)
+    {
+    case SDL_EVENT_WILL_ENTER_BACKGROUND:
+        cancelTapEnterTimer();
+        nfs::win32::resetTouchState();
+        nfs::glide::device().suspendContext();
+        nfs::win32::queueAndroidFocusMessage(nfs::abi::WM_KILLFOCUS);
+        break;
+    case SDL_EVENT_DID_ENTER_FOREGROUND:
+        nfs::win32::g_androidForegroundPending.store(true, std::memory_order_release);
+        nfs::win32::queueAndroidFocusMessage(nfs::abi::WM_SETFOCUS);
+        break;
+    default:
+        break;
+    }
+    return true;
+}
+
+void processAndroidEvent(const SDL_Event& event)
+{
+    nfs::abi::Msg message{};
+    switch (event.type)
+    {
+    case SDL_EVENT_QUIT:
+    case SDL_EVENT_WINDOW_CLOSE_REQUESTED:
+        nfs::win32::g_focusedWindowId.store(0, std::memory_order_relaxed);
+        nfs::win32::resetTouchState();
+        nfs::win32::queueAndroidQuit();
+        break;
+    case SDL_EVENT_WINDOW_RESIZED:
+    case SDL_EVENT_WINDOW_PIXEL_SIZE_CHANGED:
+        nfs::win32::updateWindowMetrics();
+        break;
+    case SDL_EVENT_WINDOW_FOCUS_GAINED:
+        nfs::win32::g_focusedWindowId.store(event.window.windowID, std::memory_order_relaxed);
+        if (nfs::app::g_trackWindowFocus)
+        {
+            message.message = nfs::abi::WM_SETFOCUS;
+            nfs::win32::queueAndroidMessage(message);
+        }
+        break;
+    case SDL_EVENT_WINDOW_FOCUS_LOST:
+        if (nfs::win32::g_focusedWindowId.load(std::memory_order_relaxed) == event.window.windowID)
+        {
+            nfs::win32::g_focusedWindowId.store(0, std::memory_order_relaxed);
+        }
+        nfs::win32::resetTouchState();
+        if (nfs::app::g_trackWindowFocus)
+        {
+            message.message = nfs::abi::WM_KILLFOCUS;
+            nfs::win32::queueAndroidMessage(message);
+        }
+        break;
+    case SDL_EVENT_RENDER_DEVICE_RESET: {
+        std::string error;
+        if (!nfs::app::refreshGlContext(error))
+        {
+            std::fprintf(stderr, "warning: refresh OpenGL context failed: %s\n", error.c_str());
+            break;
+        }
+        nfs::glide::device().recreateBackend();
+        nfs::app::g_windowResized = true;
+        break;
+    }
+    case SDL_EVENT_KEY_DOWN:
+    case SDL_EVENT_KEY_UP: {
+        SDL_Event key = event;
+        if (key.key.key == SDLK_AC_BACK)
+        {
+            key.key.key = SDLK_ESCAPE;
+            key.key.scancode = SDL_SCANCODE_ESCAPE;
+        }
+        if (key.type == SDL_EVENT_KEY_DOWN && key.key.key == SDLK_RETURN && (key.key.mod & SDL_KMOD_ALT))
+        {
+            /* Consume every Alt+Enter key-down, including auto-repeat; only
+             * the initial press toggles fullscreen. */
+            if (!key.key.repeat && nfs::app::g_window)
+            {
+                nfs::app::g_window->toggleFullscreen();
+            }
+            break;
+        }
+        nfs::win32::keyEvent(key, &message);
+        nfs::win32::queueAndroidMessage(message);
+        if (key.type == SDL_EVENT_KEY_DOWN && nfs::win32::isCharacterKey(key.key.key))
+        {
+            message.message = nfs::abi::WM_CHAR;
+            nfs::win32::queueAndroidMessage(message);
+        }
+        break;
+    }
+    case SDL_EVENT_TEXT_INPUT:
+        message.message = nfs::abi::WM_CHAR;
+        message.wParam = static_cast<std::uint32_t>(static_cast<unsigned char>(event.text.text[0]));
+        message.lParam = nfs::win32::g_lastKeyLParam;
+        nfs::win32::queueAndroidMessage(message);
+        break;
+    case SDL_EVENT_FINGER_DOWN:
+    case SDL_EVENT_FINGER_UP:
+    case SDL_EVENT_FINGER_CANCELED:
+    case SDL_EVENT_FINGER_MOTION:
+        nfs::win32::processTouchEvent(event);
+        break;
+    case SDL_EVENT_USER:
+        message.message = static_cast<std::uint32_t>(reinterpret_cast<std::uintptr_t>(event.user.data1));
+        message.wParam = static_cast<std::uint32_t>(reinterpret_cast<std::uintptr_t>(event.user.data2));
+        message.lParam = static_cast<std::uint32_t>(event.user.code);
+        nfs::win32::queueAndroidMessage(message);
+        break;
+    default:
+        break;
+    }
+}
+#endif
+
+}
+
+void pumpEvents(bool throttle)
+{
+    (void)throttle;
+#ifdef __ANDROID__
+    if (!nfs::app::isGameThread())
+    {
+        return;
+    }
+
+    if (throttle)
+    {
+        static std::optional<std::chrono::steady_clock::time_point> lastPoll;
+        const auto now = std::chrono::steady_clock::now();
+        if (lastPoll && now - *lastPoll < 10ms)
+        {
+            return;
+        }
+        lastPoll = now;
+    }
+
+    const nfs::app::SdlCallGuard guard;
+    if (!guard)
+    {
+        return;
+    }
+
+    SDL_Event event{};
+    while (SDL_PollEvent(&event))
+    {
+        processAndroidEvent(event);
+    }
+
+    if (g_androidForegroundPending.load(std::memory_order_acquire))
+    {
+        std::string error;
+        if (nfs::app::refreshGlContext(error))
+        {
+            g_androidForegroundPending.store(false, std::memory_order_release);
+            nfs::glide::device().resumeContext();
+        }
+        else
+        {
+            std::fprintf(stderr, "warning: refresh OpenGL context failed: %s\n", error.c_str());
+        }
+    }
+#endif
+}
+
+void initializeUser32()
+{
+#ifdef __ANDROID__
+    if (!SDL_AddEventWatch(appEventWatch, nullptr))
+    {
+        std::fprintf(stderr, "warning: SDL_AddEventWatch failed: %s\n", SDL_GetError());
+    }
+#endif
+}
+
 void shutdownUser32()
 {
-    const SDL_TimerID timerId = g_tapEnterTimerId.exchange(0, std::memory_order_acq_rel);
-    if (timerId != 0)
+#ifdef __ANDROID__
+    SDL_RemoveEventWatch(appEventWatch, nullptr);
     {
-        SDL_RemoveTimer(timerId);
+        const std::lock_guard lock(g_androidMessageMutex);
+        g_androidMessages.clear();
+        g_androidQuitRequested = false;
     }
+    g_androidMessageCondition.notify_all();
+    g_androidForegroundPending.store(false, std::memory_order_relaxed);
+#endif
+
+    cancelTapEnterTimer();
 
     resetTouchState();
     const std::lock_guard lock(g_tapTimerMutex);
@@ -410,10 +643,17 @@ std::int32_t DestroyWindow_wrap(void* hWnd)
         return 0;
     }
 
+#ifdef __ANDROID__
+    nfs::abi::Msg message{};
+    message.message = nfs::abi::WM_DESTROY;
+    nfs::win32::queueAndroidMessage(message);
+    return 1;
+#else
     SDL_Event event{};
     event.type = SDL_EVENT_USER;
     event.user.data1 = reinterpret_cast<void*>(static_cast<std::intptr_t>(nfs::abi::WM_DESTROY));
     return SDL_PushEvent(&event) ? 1 : 0;
+#endif
 }
 
 std::int32_t DispatchMessageA_wrap(void* game, void* messagePointer)
@@ -467,6 +707,43 @@ std::int32_t GetMessageA_wrap(void* messagePointer, void* hWnd, std::int32_t fil
         return -1;
     }
 
+#ifdef __ANDROID__
+    for (;;)
+    {
+        if (nfs::app::shuttingDown())
+        {
+            nfs::app::serviceVideoShutdown();
+            nfs::app::pumpMainThread();
+            std::this_thread::sleep_for(10ms);
+            continue;
+        }
+
+        if (nfs::app::quitRequested())
+        {
+            /* exitProcess() cleans up wrapper resources before terminating. */
+            nfs::app::exitProcess(0);
+        }
+
+        std::unique_lock lock(nfs::win32::g_androidMessageMutex);
+        if (nfs::win32::g_androidMessages.empty() && !nfs::win32::g_androidQuitRequested)
+        {
+            nfs::win32::g_androidMessageCondition.wait_for(lock, 10ms, [] {
+                return !nfs::win32::g_androidMessages.empty() || nfs::win32::g_androidQuitRequested;
+            });
+        }
+        if (!nfs::win32::g_androidMessages.empty())
+        {
+            *message = nfs::win32::g_androidMessages.front();
+            nfs::win32::g_androidMessages.pop_front();
+            return 1;
+        }
+        if (nfs::win32::g_androidQuitRequested)
+        {
+            nfs::win32::g_androidQuitRequested = false;
+            return 0;
+        }
+    }
+#else
     for (;;)
     {
         if (nfs::app::shuttingDown())
@@ -583,6 +860,7 @@ std::int32_t GetMessageA_wrap(void* messagePointer, void* hWnd, std::int32_t fil
             continue;
         }
     }
+#endif
 }
 
 std::int32_t MessageBoxA_wrap(void* hWnd, void* text, void* caption, std::int32_t type)
@@ -614,12 +892,21 @@ std::int32_t PostMessageA_wrap(void* hWnd, std::int32_t message, std::int32_t wP
 
     if (message >= static_cast<std::int32_t>(nfs::abi::WM_USER))
     {
+#ifdef __ANDROID__
+        nfs::abi::Msg queued{};
+        queued.message = static_cast<std::uint32_t>(message);
+        queued.wParam = static_cast<std::uint32_t>(wParam);
+        queued.lParam = static_cast<std::uint32_t>(lParam);
+        nfs::win32::queueAndroidMessage(queued);
+        return 1;
+#else
         SDL_Event event{};
         event.type = SDL_EVENT_USER;
         event.user.data1 = reinterpret_cast<void*>(static_cast<std::intptr_t>(message));
         event.user.data2 = reinterpret_cast<void*>(static_cast<std::intptr_t>(wParam));
         event.user.code = lParam;
         return SDL_PushEvent(&event) ? 1 : 0;
+#endif
     }
 
     return 0;

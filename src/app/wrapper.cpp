@@ -58,11 +58,11 @@ constexpr const char* WINDOW_TITLE = "Need For Speed II SE";
 std::unique_ptr<platform::Window> g_window;
 std::unique_ptr<platform::GlContext> g_glContext;
 /* Thread that created the SDL window and must destroy it. */
-SDL_ThreadID g_videoThread = 0;
+std::atomic<SDL_ThreadID> g_videoThread{0};
 /* Thread that owns the GL context and its backend resources. */
-SDL_ThreadID g_glThread = 0;
+std::atomic<SDL_ThreadID> g_glThread{0};
 /* Thread that called SDL_Init() and should call SDL_Quit(). */
-SDL_ThreadID g_sdlThread = 0;
+std::atomic<SDL_ThreadID> g_sdlThread{0};
 constexpr int GAME_WIDTH = 640;
 constexpr int GAME_HEIGHT = 480;
 
@@ -99,7 +99,11 @@ void checkGameDirs()
 
     if (!isDirectory("gamedata") || !isDirectory("fedata/pc"))
     {
-        fatalError("Can't find \"gamedata\" and/or \"fedata\" directories!");
+        std::string message = "Can't find \"gamedata\" and/or \"fedata\" directories!";
+#ifdef __ANDROID__
+        message += "\nCopy the game data to: " + nfs::win32::pathToUtf8(nfs::win32::gameDirectory());
+#endif
+        fatalError(message);
     }
 
     constexpr const char* REQUIRED_FILES[] = {
@@ -136,6 +140,13 @@ void handleQuitSignal(int signalNumber)
 
 }
 
+bool isGameThread()
+{
+    const SDL_ThreadID glThread = g_glThread.load(std::memory_order_acquire);
+    const SDL_ThreadID id = glThread != 0 ? glThread : g_sdlThread.load(std::memory_order_acquire);
+    return id != 0 && SDL_GetCurrentThreadID() == id;
+}
+
 bool setRendererRequest(std::string_view value)
 {
     if (value.empty() || value == "auto")
@@ -163,13 +174,21 @@ void initialize()
         SDL_SetHint(SDL_HINT_NO_SIGNAL_HANDLERS, "1");
         SDL_SetHint(SDL_HINT_MOUSE_TOUCH_EVENTS, "0");
         SDL_SetHint(SDL_HINT_TOUCH_MOUSE_EVENTS, "0");
+#ifdef __ANDROID__
+        SDL_SetHint(SDL_HINT_ORIENTATIONS, "LandscapeLeft");
+        SDL_SetHint(SDL_HINT_ANDROID_TRAP_BACK_BUTTON, "1");
+        SDL_SetHint(SDL_HINT_ENABLE_SCREEN_KEYBOARD, "0");
+        SDL_SetHint(SDL_HINT_ANDROID_BLOCK_ON_PAUSE, "0");
+#endif
 
-        g_sdlThread = SDL_GetCurrentThreadID();
+        g_sdlThread.store(SDL_GetCurrentThreadID(), std::memory_order_release);
         if (!SDL_Init(SDL_INIT_AUDIO | SDL_INIT_VIDEO | SDL_INIT_EVENTS))
         {
             std::fprintf(stderr, "SDL_Init failed: %s\n", SDL_GetError());
             std::exit(1);
         }
+
+        nfs::win32::initializeUser32();
 
         std::signal(SIGINT, handleQuitSignal);
         std::signal(SIGTERM, handleQuitSignal);
@@ -234,7 +253,7 @@ SDL_Window* createWindow(void* windowProc)
 
     nfs::win32::setWindowProc(windowProc);
     g_window = std::make_unique<platform::Window>(std::move(*window));
-    g_videoThread = SDL_GetCurrentThreadID();
+    g_videoThread.store(SDL_GetCurrentThreadID(), std::memory_order_release);
 
     /* SDL3 does not enable text input by default; the game relies on WM_CHAR. */
     SDL_StartTextInput(g_window->handle());
@@ -286,7 +305,7 @@ bool ensureGlContext(std::string& error)
         g_glContext.reset();
         return false;
     }
-    g_glThread = SDL_GetCurrentThreadID();
+    g_glThread.store(SDL_GetCurrentThreadID(), std::memory_order_release);
 
     if (!g_glContext->setVsync(g_vsync != 0, error))
     {
@@ -294,6 +313,15 @@ bool ensureGlContext(std::string& error)
     }
 
     return true;
+}
+
+bool refreshGlContext(std::string& error)
+{
+    if (!g_glContext)
+    {
+        return true;
+    }
+    return g_glContext->adoptCurrent(error);
 }
 
 bool shuttingDown()
@@ -324,15 +352,18 @@ void shutdown()
         bool currentIsSdlMain = false;
         {
             const std::unique_lock sdlLock(sdlMutex());
-            ownsWindow = g_videoThread == 0 || g_videoThread == currentThread;
+            const SDL_ThreadID videoThread = g_videoThread.load(std::memory_order_acquire);
+            const SDL_ThreadID sdlThread = g_sdlThread.load(std::memory_order_acquire);
+            const SDL_ThreadID glThread = g_glThread.load(std::memory_order_acquire);
+            ownsWindow = videoThread == 0 || videoThread == currentThread;
             windowPresent = g_window != nullptr;
-            currentIsSdlMain = g_sdlThread == 0 || g_sdlThread == currentThread;
+            currentIsSdlMain = sdlThread == 0 || sdlThread == currentThread;
             needVideoService = !ownsWindow &&
-                (windowPresent || (g_videoThread != 0 && g_videoThread == g_sdlThread));
+                (windowPresent || (videoThread != 0 && videoThread == sdlThread));
 
             nfs::win32::shutdownUser32();
             nfs::win32::shutdownDirectInput();
-            if (g_glThread == 0 || g_glThread == currentThread)
+            if (glThread == 0 || glThread == currentThread)
             {
                 nfs::glide::device().shutdown();
                 g_glContext.reset();
@@ -389,7 +420,8 @@ void serviceVideoShutdown()
         }
     }
 
-    if (g_videoThread == 0 || g_videoThread != SDL_GetCurrentThreadID())
+    if (g_videoThread.load(std::memory_order_acquire) == 0 ||
+        g_videoThread.load(std::memory_order_acquire) != SDL_GetCurrentThreadID())
     {
         return;
     }
@@ -400,7 +432,8 @@ void serviceVideoShutdown()
         g_window.reset();
     }
 
-    if (g_sdlThread == 0 || g_sdlThread == SDL_GetCurrentThreadID())
+    if (g_sdlThread.load(std::memory_order_acquire) == 0 ||
+        g_sdlThread.load(std::memory_order_acquire) == SDL_GetCurrentThreadID())
     {
         SDL_Quit();
     }

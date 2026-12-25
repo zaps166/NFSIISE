@@ -9,6 +9,8 @@ namespace nfs::win32 {
 
 void initializePaths();
 const std::filesystem::path& settingsDirectory();
+/* Android game data root; empty on other platforms. */
+const std::filesystem::path& gameDirectory();
 
 /* Maps emulated Windows/storage paths to the host path layout. The case of
  * the source path is preserved; call resolvePath() before touching the

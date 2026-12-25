@@ -98,6 +98,15 @@ std::optional<GlContext> GlContext::create(SDL_Window* window, GlApiKind kind, s
 
 std::optional<GlContext> GlContext::createPreferred(SDL_Window* window, std::string& error)
 {
+#ifdef __ANDROID__
+    std::optional<GlContext> context = create(window, GlApiKind::Es, error);
+    if (context)
+    {
+        return context;
+    }
+    error = "no usable OpenGL ES 2.0 context: " + error;
+    return std::nullopt;
+#else
     std::string desktopError;
     std::optional<GlContext> context = create(window, GlApiKind::Desktop, desktopError);
     if (context)
@@ -116,6 +125,7 @@ std::optional<GlContext> GlContext::createPreferred(SDL_Window* window, std::str
 
     error = "no usable OpenGL context, desktop: " + desktopError + ", ES: " + esError;
     return std::nullopt;
+#endif
 }
 
 bool GlContext::makeCurrent(std::string& error)
@@ -132,6 +142,34 @@ bool GlContext::makeCurrent(std::string& error)
         return false;
     }
 
+    return true;
+}
+
+bool GlContext::adoptCurrent(std::string& error)
+{
+    SDL_GLContext context = SDL_GL_GetCurrentContext();
+    SDL_Window* window = SDL_GL_GetCurrentWindow();
+    if (context == nullptr || window == nullptr)
+    {
+        /* The previous context is gone; avoid destroying its stale handle on shutdown. */
+        m_window = nullptr;
+        m_context = nullptr;
+        error = "no current OpenGL context";
+        return false;
+    }
+
+    GlApi api;
+    if (!api.load(error))
+    {
+        /* Track the new context so close() releases it instead of the old handle. */
+        m_window = window;
+        m_context = context;
+        return false;
+    }
+
+    m_window = window;
+    m_context = context;
+    m_api = api;
     return true;
 }
 

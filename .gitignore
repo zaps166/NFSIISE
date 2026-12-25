@@ -3,6 +3,10 @@
 __pycache__/
 *.pyc
 build/
+src/Android/.gradle/
+src/Android/local.properties
+src/Android/app/.cxx/
+src/Android/app/libs/
 Need For Speed II SE/*
 !Need For Speed II SE/text.*
 !Need For Speed II SE/nfs2se.desktop

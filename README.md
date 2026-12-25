@@ -48,6 +48,20 @@ The resulting Windows binary is `build/windows-release/nfs2se.exe`. Use
 `src/cmake/toolchains/mingw32.cmake` instead of `mingw64.cmake` for a 32-bit
 Windows build (in a separate build directory if needed).
 
+For Android (API 25 / Android 7.1 or newer), install Android SDK platform 36,
+build-tools 35.0.0, NDK 27.3.13750724 and SDK CMake 3.31.6. Copy the SDL3 3.4
+`.aar` from the SDL3 3.4 Android archive into `src/Android/app/libs/`, set
+`ANDROID_HOME` and `JAVA_HOME` (JDK 17+), then build with Gradle:
+
+```sh
+cd src/Android
+./gradlew assembleRelease
+```
+
+The installable APK is
+`src/Android/app/build/outputs/apk/release/app-release.apk` (arm64-v8a and
+armeabi-v7a).
+
 ## Run
 
 Copy the `fedata` and `gamedata` directories from the Need For Speed™ II SE
@@ -68,12 +82,21 @@ The wrapper resolves existing path components case-insensitively; if multiple
 case variants match, it shows an error and exits. `open_config.bat` in
 `Need For Speed II SE/` opens the Windows configuration file in Notepad.
 
+On Android, long-press the app icon and use the **Import game data** shortcut
+to select a ZIP file containing `fedata/`, `gamedata/` and `text.*`; **Toggle
+widescreen** switches between 4:3 and experimental widescreen (takes effect on
+the next launch).
+
+The Android back button acts as `Escape`. Configuration and saves are stored in
+the app's private storage.
+
 ## Configuration
 
 Configuration is stored in TOML v1 and is created with defaults on first run:
 
 - Linux/macOS: `~/.nfs2se/nfs2se.toml`
 - Windows: `%APPDATA%\nfs2se\nfs2se.toml`
+- Android: app private storage
 
 The available options are described in comments in the generated TOML file.
 There are no command-line or environment-variable configuration overrides.

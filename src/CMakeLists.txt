@@ -153,7 +153,12 @@ target_compile_definitions(nfs_wrapper PRIVATE NFS2SE_VERSION="${PROJECT_VERSION
 
 find_package(Python3 REQUIRED COMPONENTS Interpreter)
 
-set(NFS_GAME_CPP "${CMAKE_CURRENT_SOURCE_DIR}/game/NFS2SE.cpp")
+if(ANDROID)
+    # Each ABI has its own build tree; avoid parallel writes to the source tree.
+    set(NFS_GAME_CPP "${CMAKE_CURRENT_BINARY_DIR}/NFS2SE.cpp")
+else()
+    set(NFS_GAME_CPP "${CMAKE_CURRENT_SOURCE_DIR}/game/NFS2SE.cpp")
+endif()
 add_custom_command(
     OUTPUT "${NFS_GAME_CPP}"
     COMMAND "${Python3_EXECUTABLE}"
@@ -167,9 +172,17 @@ add_custom_command(
         "${CMAKE_CURRENT_SOURCE_DIR}/tools/code2.cpp"
     VERBATIM)
 
-add_executable(${PROJECT_NAME}
-    app/main.cpp
-    "${NFS_GAME_CPP}")
+if(ANDROID)
+    add_library(${PROJECT_NAME} SHARED
+        app/main.cpp
+        app/android.cpp
+        "${NFS_GAME_CPP}")
+    set_target_properties(${PROJECT_NAME} PROPERTIES OUTPUT_NAME "main")
+else()
+    add_executable(${PROJECT_NAME}
+        app/main.cpp
+        "${NFS_GAME_CPP}")
+endif()
 if(WIN32)
     target_sources(${PROJECT_NAME} PRIVATE resources/windows/nfs2se.rc)
 endif()

@@ -1,0 +1,47 @@
+plugins {
+    id 'com.android.application'
+}
+
+android {
+    namespace = 'org.zaps166.NFSIISE'
+    compileSdk = 36
+    buildToolsVersion = '35.0.0'
+    ndkVersion = '27.3.13750724'
+
+    defaultConfig {
+        applicationId = 'org.zaps166.NFSIISE'
+        minSdk = 25
+        targetSdk = 36
+        versionCode = 1
+        versionName = '2.0.0'
+
+        externalNativeBuild {
+            cmake {
+                arguments '-DANDROID_STL=c++_static'
+                abiFilters 'arm64-v8a', 'armeabi-v7a'
+            }
+        }
+    }
+
+    buildFeatures {
+        prefab = true
+    }
+
+    buildTypes {
+        release {
+            minifyEnabled = false
+            signingConfig = signingConfigs.debug
+        }
+    }
+
+    externalNativeBuild {
+        cmake {
+            path '../../CMakeLists.txt'
+            version '3.31.6'
+        }
+    }
+}
+
+dependencies {
+    implementation fileTree(dir: 'libs', include: ['*.aar'])
+}

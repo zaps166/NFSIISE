@@ -2,6 +2,7 @@
 
 #include "abi/win32.hpp"
 #include "win32/error.hpp"
+#include "win32/user32.hpp"
 
 #include <chrono>
 #include <cstdint>
@@ -80,6 +81,9 @@ std::int32_t GetTicks_wrap()
 
 std::int32_t Delay_wrap(std::int32_t milliseconds)
 {
+#ifdef __ANDROID__
+    nfs::win32::pumpEvents();
+#endif
     if (milliseconds > 0)
     {
         std::this_thread::sleep_for(std::chrono::milliseconds(milliseconds));

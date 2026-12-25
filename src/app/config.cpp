@@ -603,6 +603,39 @@ void loadConfig()
     applyConfig(g_config);
 }
 
+int toggleWidescreenDisplayMode()
+{
+    Config updated{};
+    const std::filesystem::path path = configPath();
+    std::error_code error;
+    if (std::filesystem::exists(path, error))
+    {
+        const std::optional<std::string> text = readConfigFile(path);
+        if (!text)
+        {
+            return -1;
+        }
+        std::vector<std::string> warnings;
+        try
+        {
+            updated = parseConfigText(*text, warnings, nullptr);
+        }
+        catch (const std::runtime_error&)
+        {
+            return -1;
+        }
+    }
+
+    const int newMode = updated.displayMode == DISPLAY_MODE_WIDESCREEN ? DISPLAY_MODE_ASPECT_4_3 : DISPLAY_MODE_WIDESCREEN;
+    updated.displayMode = newMode;
+    if (!writeConfigFile(path, serializeConfig(updated)))
+    {
+        return -1;
+    }
+
+    return newMode;
+}
+
 }
 
 extern "C" std::int32_t getLanguage_wrap()

@@ -46,11 +46,15 @@ void closeWindow();
 /* Prints the message, shows an error dialog and terminates the process. */
 [[noreturn]] void fatalError(const std::string& message);
 
+/* True when called from the game/GL thread that owns event pumping. */
+bool isGameThread();
+
 bool setRendererRequest(std::string_view value);
 void initialize();
 void pumpMainThread();
 SDL_Window* createWindow(void* windowProc);
 bool ensureGlContext(std::string& error);
+bool refreshGlContext(std::string& error);
 /* Idempotent cleanup of wrapper-owned resources. */
 void shutdown();
 

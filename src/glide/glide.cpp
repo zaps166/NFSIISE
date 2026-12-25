@@ -2,6 +2,7 @@
 
 #include "abi/guest.hpp"
 #include "app/config.hpp"
+#include "win32/user32.hpp"
 
 #include <algorithm>
 #include <array>
@@ -157,6 +158,12 @@ Device& device()
 
 bool Device::ensureBackend(std::string& error)
 {
+    if (m_contextSuspended.load(std::memory_order_acquire))
+    {
+        error = "OpenGL context is suspended";
+        return false;
+    }
+
     if (m_backend)
     {
         return true;
@@ -180,7 +187,53 @@ bool Device::ensureBackend(std::string& error)
         m_batch.resize(MAX_BATCH_VERTICES);
     }
 
+    m_backend->syncWindowSize();
+    restoreBackendState();
+    m_backend->setMirrorTarget(m_mirrorTarget);
     return true;
+}
+
+void Device::restoreBackendState()
+{
+    m_backend->setBlend(m_blendDestination);
+    m_backend->setDepthMask(m_depthMask);
+    m_backend->setTextureEnabled(m_textureEnabled);
+    m_backend->setFogEnabled(m_fogEnabled);
+    m_backend->setFogColor(m_fogColor[0], m_fogColor[1], m_fogColor[2]);
+    m_backend->setGamma(m_gammaValue);
+    m_backend->setClip(m_clipMinX, m_clipMinY, m_clipMaxX, m_clipMaxY);
+
+    for (auto& [address, slot] : m_textureSlots)
+    {
+        if (slot.width == 0 || slot.height == 0)
+        {
+            continue;
+        }
+
+        if (slot.format == GR_TEXFMT_P_8)
+        {
+            if (m_paletteValid)
+            {
+                m_backend->uploadPalettedTexture(
+                    address,
+                    slot.width,
+                    slot.height,
+                    m_textureMemory.data() + address,
+                    m_paletteRgba.data());
+                slot.paletteGeneration = m_paletteGeneration;
+            }
+            else
+            {
+                slot.paletteGeneration = PALETTE_NONE;
+            }
+        }
+        else if (slot.format == GR_TEXFMT_RGB_565 ||
+                 slot.format == GR_TEXFMT_ARGB_1555 ||
+                 slot.format == GR_TEXFMT_ARGB_4444)
+        {
+            m_backend->uploadTexture(address, slot.format, slot.width, slot.height, m_textureMemory.data() + address);
+        }
+    }
 }
 
 void Device::shutdown()
@@ -188,7 +241,10 @@ void Device::shutdown()
     const std::lock_guard lock(deviceMutex());
     if (m_backend)
     {
-        m_backend->shutdown();
+        if (!m_contextSuspended.load(std::memory_order_acquire))
+        {
+            m_backend->shutdown();
+        }
         m_backend.reset();
     }
 
@@ -199,6 +255,45 @@ void Device::discardBackend()
 {
     m_backend.reset();
     resetDeviceState();
+}
+
+void Device::suspendContext()
+{
+    m_contextSuspended.store(true, std::memory_order_release);
+}
+
+void Device::resumeContext()
+{
+    const std::lock_guard lock(deviceMutex());
+    if (!m_contextSuspended.exchange(false, std::memory_order_acq_rel))
+    {
+        return;
+    }
+
+    m_batchVertices = 0;
+    if (m_backend)
+    {
+        m_backend->syncWindowSize();
+        restoreBackendState();
+        m_backend->setMirrorTarget(m_mirrorTarget);
+    }
+}
+
+void Device::recreateBackend()
+{
+    const std::lock_guard lock(deviceMutex());
+    /* The old context is already gone; dropping the backend must not issue
+     * GL delete calls against the new context. */
+    m_backend.reset();
+    m_contextSuspended.store(false, std::memory_order_release);
+    m_batchVertices = 0;
+    m_overlayTextureGeneration.fetch_add(1, std::memory_order_acq_rel);
+
+    std::string error;
+    if (!ensureBackend(error))
+    {
+        std::fprintf(stderr, "video: %s\n", error.c_str());
+    }
 }
 
 void Device::resetDeviceState()
@@ -216,6 +311,17 @@ void Device::resetDeviceState()
     m_nextPaletteGeneration = 2;
     m_batchVertices = 0;
     m_gammaValue = 1.0F;
+    m_blendDestination = GR_BLEND_ONE_MINUS_SRC_ALPHA;
+    m_depthMask = true;
+    m_textureEnabled = false;
+    m_fogEnabled = false;
+    m_fogColor = {0.0F, 0.0F, 0.0F};
+    m_mirrorTarget = -1;
+    m_clipMinX = 0;
+    m_clipMinY = 0;
+    m_clipMaxX = 640;
+    m_clipMaxY = 480;
+    m_contextSuspended.store(false, std::memory_order_release);
     m_overlayTextureGeneration.fetch_add(1, std::memory_order_acq_rel);
 }
 
@@ -231,7 +337,7 @@ bool Device::winOpen()
 
     m_backend->syncWindowSize();
     flush();
-    m_backend->setClip(0, 0, 640, 480);
+    setClipState(0, 0, 640, 480);
     return true;
 }
 
@@ -242,15 +348,34 @@ void Device::flush()
         return;
     }
 
+    if (m_contextSuspended.load(std::memory_order_acquire))
+    {
+        m_batchVertices = 0;
+        return;
+    }
+
     m_backend->drawTriangles(m_batch.data(), m_batchVertices);
     m_batchVertices = 0;
+}
+
+void Device::setClipState(std::int32_t minX, std::int32_t minY, std::int32_t maxX, std::int32_t maxY)
+{
+    m_clipMinX = minX;
+    m_clipMinY = minY;
+    m_clipMaxX = maxX;
+    m_clipMaxY = maxY;
+    if (m_backend && !m_contextSuspended.load(std::memory_order_acquire))
+    {
+        m_backend->setClip(minX, minY, maxX, maxY);
+    }
 }
 
 void Device::alphaBlendFunction(std::int32_t rgbDestination)
 {
     const std::lock_guard lock(deviceMutex());
     flush();
-    if (m_backend)
+    m_blendDestination = rgbDestination;
+    if (m_backend && !m_contextSuspended.load(std::memory_order_acquire))
     {
         m_backend->setBlend(rgbDestination);
     }
@@ -260,9 +385,10 @@ void Device::alphaCombine(std::int32_t other)
 {
     const std::lock_guard lock(deviceMutex());
     flush();
-    if (m_backend)
+    m_textureEnabled = other == GR_COMBINE_OTHER_TEXTURE;
+    if (m_backend && !m_contextSuspended.load(std::memory_order_acquire))
     {
-        m_backend->setTextureEnabled(other == GR_COMBINE_OTHER_TEXTURE);
+        m_backend->setTextureEnabled(m_textureEnabled);
     }
 }
 
@@ -270,17 +396,14 @@ void Device::clipWindow(std::int32_t minX, std::int32_t minY, std::int32_t maxX,
 {
     const std::lock_guard lock(deviceMutex());
     flush();
-    if (m_backend)
-    {
-        m_backend->setClip(minX, minY, maxX, maxY);
-    }
+    setClipState(minX, minY, maxX, maxY);
 }
 
 void Device::bufferClear(std::uint32_t color, std::uint8_t alpha, std::uint16_t depth)
 {
     const std::lock_guard lock(deviceMutex());
     flush();
-    if (m_backend)
+    if (m_backend && !m_contextSuspended.load(std::memory_order_acquire))
     {
         m_backend->clear(color, alpha, depth);
     }
@@ -290,14 +413,14 @@ void Device::bufferSwap()
 {
     const std::lock_guard lock(deviceMutex());
     flush();
-    if (!m_backend)
+    if (!m_backend || m_contextSuspended.load(std::memory_order_acquire))
     {
         return;
     }
 
     if (m_backend->swap())
     {
-        m_backend->setClip(0, 0, 640, 480);
+        setClipState(0, 0, 640, 480);
     }
 }
 
@@ -305,7 +428,8 @@ void Device::depthMask(bool mask)
 {
     const std::lock_guard lock(deviceMutex());
     flush();
-    if (m_backend)
+    m_depthMask = mask;
+    if (m_backend && !m_contextSuspended.load(std::memory_order_acquire))
     {
         m_backend->setDepthMask(mask);
     }
@@ -314,7 +438,7 @@ void Device::depthMask(bool mask)
 void Device::drawTriangle(const GrVertex& first, const GrVertex& second, const GrVertex& third)
 {
     const std::lock_guard lock(deviceMutex());
-    if (!m_backend)
+    if (!m_backend || m_contextSuspended.load(std::memory_order_acquire))
     {
         return;
     }
@@ -348,7 +472,7 @@ void Device::drawTriangle(const GrVertex& first, const GrVertex& second, const G
 void Device::drawLine(const GrVertex& first, const GrVertex& second)
 {
     const std::lock_guard lock(deviceMutex());
-    if (!m_backend)
+    if (!m_backend || m_contextSuspended.load(std::memory_order_acquire))
     {
         return;
     }
@@ -380,30 +504,33 @@ void Device::fogColorValue(std::uint32_t color)
 {
     const std::lock_guard lock(deviceMutex());
     flush();
-    if (!m_backend)
-    {
-        return;
-    }
-
     const Color fog = convertColor(color, 255);
-    m_backend->setFogColor(fog.r, fog.g, fog.b);
+    m_fogColor = {fog.r, fog.g, fog.b};
+    if (m_backend && !m_contextSuspended.load(std::memory_order_acquire))
+    {
+        m_backend->setFogColor(fog.r, fog.g, fog.b);
+    }
 }
 
 void Device::fogMode(std::int32_t mode)
 {
     const std::lock_guard lock(deviceMutex());
-    if (!m_backend)
+    if (mode == GR_FOG_DISABLE)
+    {
+        m_fogEnabled = false;
+    }
+    else if (mode == GR_FOG_WITH_TABLE)
+    {
+        m_fogEnabled = true;
+    }
+    else
     {
         return;
     }
 
-    if (mode == GR_FOG_DISABLE)
+    if (m_backend && !m_contextSuspended.load(std::memory_order_acquire))
     {
-        m_backend->setFogEnabled(false);
-    }
-    else if (mode == GR_FOG_WITH_TABLE)
-    {
-        m_backend->setFogEnabled(true);
+        m_backend->setFogEnabled(m_fogEnabled);
     }
 }
 
@@ -439,7 +566,7 @@ void Device::gammaCorrectionValue(float value)
     }
 
     m_gammaValue = value;
-    if (m_backend)
+    if (m_backend && !m_contextSuspended.load(std::memory_order_acquire))
     {
         m_backend->setGamma(value);
     }
@@ -526,7 +653,7 @@ void Device::textureDownloadMipMap(std::uint32_t startAddress, const GrTexInfo& 
     slot.format = info.format;
     slot.paletteGeneration = PALETTE_NONE;
 
-    if (m_backend)
+    if (m_backend && !m_contextSuspended.load(std::memory_order_acquire))
     {
         m_backend->uploadTexture(startAddress, info.format, width, height, destination);
     }
@@ -625,7 +752,7 @@ void Device::textureSource(std::uint32_t startAddress, const GrTexInfo& info)
 
     flush();
 
-    if (!m_backend)
+    if (!m_backend || m_contextSuspended.load(std::memory_order_acquire))
     {
         return;
     }
@@ -674,7 +801,7 @@ std::uint32_t Device::createOverlayTexture(std::uint32_t width, std::uint32_t he
 void Device::destroyOverlayTexture(std::uint32_t texture)
 {
     const std::lock_guard lock(deviceMutex());
-    if (!m_backend)
+    if (!m_backend || m_contextSuspended.load(std::memory_order_acquire))
     {
         return;
     }
@@ -685,7 +812,7 @@ void Device::destroyOverlayTexture(std::uint32_t texture)
 void Device::drawOverlay(std::uint32_t texture, const OverlayVertex* vertices, std::size_t count, std::int32_t mirrorTarget)
 {
     const std::lock_guard lock(deviceMutex());
-    if (!m_backend || vertices == nullptr || count == 0)
+    if (!m_backend || m_contextSuspended.load(std::memory_order_acquire) || vertices == nullptr || count == 0)
     {
         return;
     }
@@ -696,7 +823,8 @@ void Device::drawOverlay(std::uint32_t texture, const OverlayVertex* vertices, s
 void Device::setMirrorTarget(std::int32_t index)
 {
     const std::lock_guard lock(deviceMutex());
-    if (!m_backend)
+    m_mirrorTarget = index;
+    if (!m_backend || m_contextSuspended.load(std::memory_order_acquire))
     {
         return;
     }
@@ -748,6 +876,9 @@ std::int32_t grBufferClear(std::int32_t arg0, std::int32_t arg1, std::int32_t ar
 std::int32_t grBufferSwap(std::int32_t arg0)
 {
     (void)arg0;
+#ifdef __ANDROID__
+    nfs::win32::pumpEvents();
+#endif
     nfs::glide::device().bufferSwap();
     return 0;
 }
@@ -916,6 +1047,9 @@ std::int32_t grSstWinOpen(std::int32_t arg0, std::int32_t arg1, std::int32_t arg
     (void)arg4;
     (void)arg5;
     (void)arg6;
+#ifdef __ANDROID__
+    nfs::win32::pumpEvents();
+#endif
     return nfs::glide::device().winOpen() ? 1 : 0;
 }
 

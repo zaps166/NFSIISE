@@ -1,0 +1,25 @@
+<?xml version="1.0" encoding="utf-8"?>
+<shortcuts xmlns:android="http://schemas.android.com/apk/res/android">
+    <shortcut
+        android:shortcutId="import_data"
+        android:enabled="true"
+        android:icon="@mipmap/nfs2se"
+        android:shortcutShortLabel="@string/shortcut_import_short"
+        android:shortcutLongLabel="@string/shortcut_import_long">
+        <intent
+            android:action="org.zaps166.NFSIISE.action.IMPORT_DATA"
+            android:targetPackage="org.zaps166.NFSIISE"
+            android:targetClass="org.zaps166.NFSIISE.ImportActivity" />
+    </shortcut>
+    <shortcut
+        android:shortcutId="toggle_widescreen"
+        android:enabled="true"
+        android:icon="@mipmap/nfs2se"
+        android:shortcutShortLabel="@string/shortcut_widescreen_short"
+        android:shortcutLongLabel="@string/shortcut_widescreen_long">
+        <intent
+            android:action="org.zaps166.NFSIISE.action.TOGGLE_WIDESCREEN"
+            android:targetPackage="org.zaps166.NFSIISE"
+            android:targetClass="org.zaps166.NFSIISE.NFSIISE" />
+    </shortcut>
+</shortcuts>

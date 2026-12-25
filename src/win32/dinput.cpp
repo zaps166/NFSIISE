@@ -56,6 +56,41 @@ std::uint32_t convertDuration(std::uint32_t durationMilliseconds)
     return durationMilliseconds / 1000;
 }
 
+std::array<std::int16_t, 3> accelerometerAxisValues(const std::array<float, 3>& acceleration, int rotationDegrees)
+{
+    float x = acceleration[0];
+    float y = acceleration[1];
+    switch (rotationDegrees)
+    {
+    case 90:
+        x = -acceleration[1];
+        y = acceleration[0];
+        break;
+    case 180:
+        x = -acceleration[0];
+        y = -acceleration[1];
+        break;
+    case 270:
+        x = acceleration[1];
+        y = -acceleration[0];
+        break;
+    default:
+        break;
+    }
+
+    const std::array<float, 3> normalized = {
+        -x / SDL_STANDARD_GRAVITY,
+        y / SDL_STANDARD_GRAVITY,
+        acceleration[2] / SDL_STANDARD_GRAVITY,
+    };
+    std::array<std::int16_t, 3> result{};
+    for (std::size_t index = 0; index < result.size(); ++index)
+    {
+        result[index] = static_cast<std::int16_t>(std::clamp(normalized[index], -1.0F, 1.0F) * 32767.0F);
+    }
+    return result;
+}
+
 WindowDisplayMapping windowDisplayMapping(
     int windowWidth,
     int windowHeight,
@@ -380,6 +415,7 @@ struct DeviceObject final : ComObject
     std::uint8_t resetPressed = 0;
     std::array<std::uint8_t, 4> dpadPressed{};
     SDL_Joystick* joystick = nullptr;
+    bool accelerometer = false;
     bool rumble = false;
     bool useCartesian = false;
     std::uint8_t gain = 255;
@@ -501,8 +537,122 @@ void destroyObject(T* object)
 
 SDL_ThreadID g_mainThread = 0;
 std::atomic<void*> g_dinputGameThread{nullptr};
-std::array<const char*, 2> g_joystickPaths{};
+std::array<bool, 2> g_joystickSlotsOpen{};
+std::array<SDL_JoystickID, 2> g_joystickIds{};
 std::array<std::array<std::uint8_t, 32>, 2> g_buttonsPressedCount{};
+
+#ifdef __ANDROID__
+SDL_Sensor* g_accelerometerSensor = nullptr;
+bool g_accelerometerTried = false;
+
+void closeAccelerometer()
+{
+    if (g_accelerometerSensor != nullptr)
+    {
+        SDL_CloseSensor(g_accelerometerSensor);
+        g_accelerometerSensor = nullptr;
+    }
+    g_accelerometerTried = false;
+}
+
+bool ensureAccelerometerOpen()
+{
+    if (g_accelerometerSensor != nullptr)
+    {
+        return true;
+    }
+    if (g_accelerometerTried)
+    {
+        return false;
+    }
+    g_accelerometerTried = true;
+
+    if (!SDL_WasInit(SDL_INIT_SENSOR))
+    {
+        std::fprintf(stderr, "warning: SDL sensor subsystem is not initialized\n");
+        return false;
+    }
+
+    int sensorCount = 0;
+    SDL_SensorID* sensors = SDL_GetSensors(&sensorCount);
+    if (sensors == nullptr)
+    {
+        std::fprintf(stderr, "warning: cannot enumerate Android sensors: %s\n", SDL_GetError());
+        return false;
+    }
+
+    for (int i = 0; i < sensorCount; ++i)
+    {
+        if (SDL_GetSensorTypeForID(sensors[i]) != SDL_SENSOR_ACCEL)
+        {
+            continue;
+        }
+        g_accelerometerSensor = SDL_OpenSensor(sensors[i]);
+        if (g_accelerometerSensor != nullptr)
+        {
+            break;
+        }
+        std::fprintf(stderr, "warning: cannot open Android accelerometer: %s\n", SDL_GetError());
+    }
+
+    SDL_free(sensors);
+    return g_accelerometerSensor != nullptr;
+}
+
+int accelerometerRotationDegrees()
+{
+    const SDL_DisplayID displayId = SDL_GetPrimaryDisplay();
+    if (displayId == 0)
+    {
+        return 0;
+    }
+
+    const SDL_DisplayOrientation natural = SDL_GetNaturalDisplayOrientation(displayId);
+    const SDL_DisplayOrientation current = SDL_GetCurrentDisplayOrientation(displayId);
+    int rotation = 0;
+    switch (current)
+    {
+    case SDL_ORIENTATION_PORTRAIT:
+        rotation = 0;
+        break;
+    case SDL_ORIENTATION_LANDSCAPE:
+        rotation = 90;
+        break;
+    case SDL_ORIENTATION_PORTRAIT_FLIPPED:
+        rotation = 180;
+        break;
+    case SDL_ORIENTATION_LANDSCAPE_FLIPPED:
+        rotation = 270;
+        break;
+    default:
+        return 0;
+    }
+
+    /* SDL offsets native display rotation by 90 degrees for tablets with a
+     * natural landscape orientation; undo it to recover Android's
+     * Display.getRotation() value. */
+    if (natural == SDL_ORIENTATION_LANDSCAPE)
+    {
+        rotation = (rotation + 270) % 360;
+    }
+    return rotation;
+}
+
+std::array<std::int16_t, 3> readAccelerometerAxes()
+{
+    if (g_accelerometerSensor == nullptr)
+    {
+        return {};
+    }
+
+    std::array<float, 3> values{};
+    if (!SDL_GetSensorData(g_accelerometerSensor, values.data(), static_cast<int>(values.size())))
+    {
+        return {};
+    }
+    return nfs::win32::dinput_detail::accelerometerAxisValues(values, accelerometerRotationDegrees());
+}
+#endif
 
 void simulateKey(SDL_Keycode keycode, SDL_Scancode scancode, bool pressed, std::uint8_t& lastPressed)
 {
@@ -611,6 +761,7 @@ void ensureJoystickOpen(DeviceObject* device)
     {
         return;
     }
+    const std::size_t slot = static_cast<std::size_t>(joystickIndex);
 
     SDL_Joystick* joystick = device->joystick;
 
@@ -636,68 +787,107 @@ void ensureJoystickOpen(DeviceObject* device)
         SDL_CloseJoystick(joystick);
         device->joystick = nullptr;
         joystick = nullptr;
-        g_joystickPaths[static_cast<std::size_t>(joystickIndex)] = nullptr;
+        g_joystickSlotsOpen[slot] = false;
+        g_joystickIds[slot] = 0;
         device->rumble = false;
 
         std::printf("Closed joystick at index: %d\n", joystickIndex);
         std::fflush(stdout);
     }
 
+#ifdef __ANDROID__
+    if (device->accelerometer)
+    {
+        if (g_accelerometerSensor == nullptr)
+        {
+            device->accelerometer = false;
+            g_joystickSlotsOpen[slot] = false;
+            g_joystickIds[slot] = 0;
+        }
+    }
+#endif
+
     if (joystick == nullptr)
     {
-        if (joystickIndex == 1 && g_joystickPaths[0] == nullptr)
+        if (joystickIndex == 1 && !g_joystickSlotsOpen[0])
         {
             return;
         }
 
         int joystickCount = 0;
         SDL_JoystickID* joysticks = SDL_GetJoysticks(&joystickCount);
-        if (joysticks == nullptr)
-        {
-            return;
-        }
 
-        const char* anotherPath = g_joystickPaths[static_cast<std::size_t>(1 - joystickIndex)];
-        for (int i = 0; i < joystickCount; ++i)
-        {
-            const char* name = SDL_GetJoystickNameForID(joysticks[i]);
 #ifdef __ANDROID__
-            if (joystickCount > 1 && name != nullptr && std::strcmp(name, "Android Accelerometer") == 0)
+        if (device->accelerometer)
+        {
+            if (joystickCount == 0)
             {
-                continue;
-            }
-#else
-            if (name != nullptr && std::strstr(name, "SynPS/2") != nullptr)
-            {
-                continue;
-            }
-#endif
-            const char* path = SDL_GetJoystickPathForID(joysticks[i]);
-            if (anotherPath != nullptr && path != nullptr && std::strcmp(path, anotherPath) == 0)
-            {
-                continue;
+                SDL_free(joysticks);
+                return;
             }
 
-            device->joystick = joystick = SDL_OpenJoystick(joysticks[i]);
-            if (device->joystick != nullptr)
-            {
-                const char* joystickName = SDL_GetJoystickName(joystick);
-                g_joystickPaths[static_cast<std::size_t>(joystickIndex)] = path;
-                std::printf("Joystick \"%s\" opened at system index: %d at index: %d at: %s\n",
-                            joystickName != nullptr ? joystickName : "(unknown)",
-                            i,
-                            joystickIndex,
-                            path != nullptr ? path : "(unknown)");
-                std::fflush(stdout);
-            }
-
-            break;
+            /* A real joystick takes priority over the accelerometer, matching
+             * the legacy wrapper behavior. */
+            std::printf("Closed joystick at index: %d\n", joystickIndex);
+            std::fflush(stdout);
+            device->accelerometer = false;
+            g_joystickSlotsOpen[slot] = false;
+            g_joystickIds[slot] = 0;
+            closeAccelerometer();
         }
+#endif
 
-        SDL_free(joysticks);
+        if (joysticks != nullptr)
+        {
+            const SDL_JoystickID anotherId = g_joystickIds[static_cast<std::size_t>(1 - joystickIndex)];
+            for (int i = 0; i < joystickCount; ++i)
+            {
+                const char* name = SDL_GetJoystickNameForID(joysticks[i]);
+#ifndef __ANDROID__
+                if (name != nullptr && std::strstr(name, "SynPS/2") != nullptr)
+                {
+                    continue;
+                }
+#else
+                (void)name;
+#endif
+                if (joysticks[i] == anotherId)
+                {
+                    continue;
+                }
+
+                const char* path = SDL_GetJoystickPathForID(joysticks[i]);
+                device->joystick = joystick = SDL_OpenJoystick(joysticks[i]);
+                if (device->joystick != nullptr)
+                {
+                    const char* joystickName = SDL_GetJoystickName(joystick);
+                    g_joystickSlotsOpen[slot] = true;
+                    g_joystickIds[slot] = joysticks[i];
+                    std::printf("Joystick \"%s\" opened at system index: %d at index: %d at: %s\n",
+                                joystickName != nullptr ? joystickName : "(unknown)",
+                                i,
+                                joystickIndex,
+                                path != nullptr ? path : "(unknown)");
+                    std::fflush(stdout);
+                }
+
+                break;
+            }
+            SDL_free(joysticks);
+        }
 
         if (joystick == nullptr)
         {
+#ifdef __ANDROID__
+            if (joystickIndex == 0 && joystickCount == 0 && ensureAccelerometerOpen())
+            {
+                device->accelerometer = true;
+                g_joystickSlotsOpen[0] = false;
+                g_joystickIds[0] = 0;
+                std::printf("Joystick \"Android Accelerometer\" opened at index: 0\n");
+                std::fflush(stdout);
+            }
+#endif
             return;
         }
 
@@ -1040,11 +1230,13 @@ void shutdownDirectInput()
                 SDL_CloseJoystick(device->joystick);
                 device->joystick = nullptr;
             }
+            device->accelerometer = false;
 
             const std::int32_t joystickIndex = static_cast<std::int32_t>(device->guid.b);
             if (joystickIndex >= 0 && joystickIndex <= 1)
             {
-                g_joystickPaths[static_cast<std::size_t>(joystickIndex)] = nullptr;
+                g_joystickSlotsOpen[static_cast<std::size_t>(joystickIndex)] = false;
+                g_joystickIds[static_cast<std::size_t>(joystickIndex)] = 0;
             }
         }
 
@@ -1067,7 +1259,11 @@ void shutdownDirectInput()
         }
     }
 
-    g_joystickPaths.fill(nullptr);
+#ifdef __ANDROID__
+    closeAccelerometer();
+#endif
+    g_joystickSlotsOpen = {};
+    g_joystickIds = {};
     g_buttonsPressedCount = {};
     g_mainThread = 0;
     g_dinputGameThread.store(nullptr, std::memory_order_release);
@@ -1161,6 +1357,9 @@ std::int32_t Unacquire(void* thisPointer)
 
 std::int32_t GetDeviceState(void* thisPointer, std::int32_t dataSize, void* dataPointer)
 {
+#ifdef __ANDROID__
+    nfs::win32::pumpEvents();
+#endif
     nfs::app::SdlCallGuard guard;
     if (!guard)
     {
@@ -1190,7 +1389,8 @@ std::int32_t GetDeviceState(void* thisPointer, std::int32_t dataSize, void* data
     }
 
     SDL_Joystick* joystick = device->joystick;
-    if (joystick == nullptr)
+    const bool accelerometer = device->accelerometer;
+    if (joystick == nullptr && !accelerometer)
     {
         return 0;
     }
@@ -1201,10 +1401,18 @@ std::int32_t GetDeviceState(void* thisPointer, std::int32_t dataSize, void* data
         return 0;
     }
 
+    std::array<std::int16_t, 3> accelerometerAxes{};
+#ifdef __ANDROID__
+    if (accelerometer)
+    {
+        accelerometerAxes = readAccelerometerAxes();
+    }
+#endif
+
     const JoystickConfig& config = joystickConfig();
-    int buttonCount = std::min(SDL_GetNumJoystickButtons(joystick), 32);
-    const int axisCount = std::min(SDL_GetNumJoystickAxes(joystick), 6);
-    const int hatCount = SDL_GetNumJoystickHats(joystick);
+    int buttonCount = accelerometer ? 0 : std::min(SDL_GetNumJoystickButtons(joystick), 32);
+    const int axisCount = accelerometer ? 3 : std::min(SDL_GetNumJoystickAxes(joystick), 6);
+    const int hatCount = accelerometer ? 0 : SDL_GetNumJoystickHats(joystick);
 
     if (config.escapeButton[static_cast<std::size_t>(joystickIndex)] >= 0 && config.escapeButton[static_cast<std::size_t>(joystickIndex)] < buttonCount)
     {
@@ -1338,8 +1546,21 @@ std::int32_t GetDeviceState(void* thisPointer, std::int32_t dataSize, void* data
                 continue;
             }
 
+            std::int16_t rawAxis = 0;
+            if (accelerometer)
+            {
+                if (mappedAxis < static_cast<std::int32_t>(accelerometerAxes.size()))
+                {
+                    rawAxis = accelerometerAxes[static_cast<std::size_t>(mappedAxis)];
+                }
+            }
+            else
+            {
+                rawAxis = SDL_GetJoystickAxis(joystick, mappedAxis);
+            }
+
             std::int32_t& axis = state->axes[static_cast<std::size_t>(i < 3 ? i : i + 2)];
-            axis = static_cast<std::int32_t>(static_cast<std::uint16_t>(SDL_GetJoystickAxis(joystick, mappedAxis)) ^ 0x8000u);
+            axis = static_cast<std::int32_t>(static_cast<std::uint16_t>(rawAxis) ^ 0x8000u);
             if (config.axes[static_cast<std::size_t>(joystickIndex)][static_cast<std::size_t>(i + 6)] > 0)
             {
                 axis = (axis >> 1) + 32768;
@@ -1356,6 +1577,9 @@ std::int32_t GetDeviceState(void* thisPointer, std::int32_t dataSize, void* data
 
 std::int32_t GetDeviceData(void* thisPointer, std::int32_t objectDataSize, void* objectDataPointer, void* countPointer, std::int32_t flags)
 {
+#ifdef __ANDROID__
+    nfs::win32::pumpEvents();
+#endif
     nfs::app::SdlCallGuard guard;
     if (!guard)
     {
@@ -1798,10 +2022,12 @@ std::int32_t Release(void* thisPointer)
                 SDL_CloseJoystick(device->joystick);
                 device->joystick = nullptr;
             }
+            device->accelerometer = false;
 
             if (joystickIndex >= 0 && joystickIndex <= 1)
             {
-                g_joystickPaths[static_cast<std::size_t>(joystickIndex)] = nullptr;
+                g_joystickSlotsOpen[static_cast<std::size_t>(joystickIndex)] = false;
+                g_joystickIds[static_cast<std::size_t>(joystickIndex)] = 0;
             }
         }
 
@@ -1937,6 +2163,19 @@ std::int32_t DirectInputCreateA_wrap(void* gameThread, void* instance, std::int3
     {
         std::fprintf(stderr, "SDL joystick and haptic init failed: %s\n", SDL_GetError());
     }
+
+#ifdef __ANDROID__
+    if (!SDL_InitSubSystem(SDL_INIT_SENSOR))
+    {
+        std::fprintf(stderr, "warning: SDL sensor init failed: %s\n", SDL_GetError());
+    }
+    else
+    {
+        /* Sensor state is polled by DirectInput; keep update events out of the
+         * game's message queue. */
+        SDL_SetEventEnabled(SDL_EVENT_SENSOR_UPDATE, false);
+    }
+#endif
 
     SDL_SetJoystickEventsEnabled(false);
     g_mainThread = SDL_GetCurrentThreadID();

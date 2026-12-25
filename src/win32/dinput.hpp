@@ -34,6 +34,11 @@ namespace dinput_detail {
 std::int16_t convertForce(std::int32_t magnitude);
 std::uint32_t convertDuration(std::uint32_t durationMilliseconds);
 
+/* Converts raw accelerometer readings in m/s^2 into three joystick axis
+ * values, applying the same display rotation and sign convention as the
+ * legacy Android wrapper. */
+std::array<std::int16_t, 3> accelerometerAxisValues(const std::array<float, 3>& acceleration, int rotationDegrees);
+
 /* Presentation rect of the 640x480 game frame in SDL window coordinates. */
 struct WindowDisplayMapping
 {

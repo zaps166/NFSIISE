@@ -12,6 +12,7 @@ namespace nfs::platform {
 
 namespace {
 
+#ifndef __ANDROID__
 constexpr int kIconSize = 32;
 constexpr std::array<std::uint32_t, 8> kIconPalette = {
     0xFF000000U,
@@ -107,6 +108,7 @@ void setWindowIcon(SDL_Window* window)
         SDL_DestroySurface(surface);
     }
 }
+#endif
 
 }
 
@@ -161,7 +163,9 @@ std::optional<Window> Window::create(const WindowConfig& config, std::string& er
         SDL_SetWindowMinimumSize(handle, config.minWidth, config.minHeight);
     }
 
+#ifndef __ANDROID__
     setWindowIcon(handle);
+#endif
 
     return Window(handle);
 }

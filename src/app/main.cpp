@@ -2,6 +2,8 @@
 #include "app/wrapper.hpp"
 #include "win32/path.hpp"
 
+#include <SDL3/SDL_main.h>
+
 extern "C" void nfs2seEntrypoint();
 
 int main(int, char**)

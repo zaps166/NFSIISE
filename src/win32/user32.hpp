@@ -31,6 +31,10 @@ bool processTouchEvent(const SDL_Event& event, bool directDevice);
 
 void setWindowProc(void* procedure);
 void* windowProc();
+/* Pumps SDL events on the game/GL thread on Android. Throttling is for tight
+ * input-wait loops that poll without rendering. */
+void pumpEvents(bool throttle = false);
+void initializeUser32();
 void shutdownUser32();
 
 }

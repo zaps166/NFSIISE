@@ -11,12 +11,17 @@
 #include <system_error>
 #include <vector>
 
+#ifdef __ANDROID__
+#include <SDL3/SDL.h>
+#endif
+
 namespace nfs::win32 {
 
 namespace {
 
 std::once_flag g_pathsOnce;
 std::filesystem::path g_settingsDirectory;
+std::filesystem::path g_gameDirectory;
 
 char asciiLowerChar(char character)
 {
@@ -89,7 +94,19 @@ void createSettingsDirectories(const std::filesystem::path& root)
 
 std::filesystem::path defaultSettingsRoot()
 {
-#ifdef _WIN32
+#ifdef __ANDROID__
+    if (char* prefPath = SDL_GetPrefPath("zaps166", "NFSIISE"); prefPath != nullptr)
+    {
+        std::filesystem::path result(prefPath);
+        SDL_free(prefPath);
+        return result;
+    }
+    if (const char* internal = SDL_GetAndroidInternalStoragePath(); internal != nullptr && *internal != '\0')
+    {
+        return std::filesystem::path(internal);
+    }
+    return std::filesystem::current_path();
+#elif defined(_WIN32)
     if (const char* appData = std::getenv("APPDATA"); appData != nullptr && *appData != '\0')
     {
         return std::filesystem::path(appData) / "nfs2se";
@@ -104,8 +121,24 @@ std::filesystem::path defaultSettingsRoot()
 #endif
 }
 
+std::filesystem::path androidGameRoot()
+{
+#ifdef __ANDROID__
+    if (const char* external = SDL_GetAndroidExternalStoragePath(); external != nullptr && *external != '\0')
+    {
+        return std::filesystem::path(external);
+    }
+    if (const char* internal = SDL_GetAndroidInternalStoragePath(); internal != nullptr && *internal != '\0')
+    {
+        return std::filesystem::path(internal);
+    }
+#endif
+    return {};
+}
+
 void initializePathsOnce()
 {
+    g_gameDirectory = androidGameRoot();
     g_settingsDirectory = resolvePath(defaultSettingsRoot());
     createSettingsDirectories(g_settingsDirectory);
 }
@@ -154,6 +187,12 @@ const std::filesystem::path& settingsDirectory()
 {
     initializePaths();
     return g_settingsDirectory;
+}
+
+const std::filesystem::path& gameDirectory()
+{
+    initializePaths();
+    return g_gameDirectory;
 }
 
 std::filesystem::path convertPath(std::string_view source)
@@ -210,12 +249,14 @@ std::filesystem::path convertPath(std::string_view source)
 
 std::filesystem::path resolvePath(const std::filesystem::path& path)
 {
-    const std::filesystem::path rootName = path.root_name();
-    const std::filesystem::path rootDirectory = path.root_directory();
+    const std::filesystem::path rootedPath = path.is_relative() && !g_gameDirectory.empty() ?
+        g_gameDirectory / path : path;
+    const std::filesystem::path rootName = rootedPath.root_name();
+    const std::filesystem::path rootDirectory = rootedPath.root_directory();
     std::filesystem::path result;
     bool missingTail = false;
 
-    for (const std::filesystem::path& component : path)
+    for (const std::filesystem::path& component : rootedPath)
     {
         if (component == rootName || component == rootDirectory)
         {
@@ -246,7 +287,7 @@ std::filesystem::path resolvePath(const std::filesystem::path& path)
         }
         if (matches.size() > 1)
         {
-            std::string message = "Ambiguous path \"" + pathToUtf8(path) + "\": \"" + pathToUtf8(parent) + "\" has multiple case-insensitive matches for \"" + name + "\":";
+            std::string message = "Ambiguous path \"" + pathToUtf8(rootedPath) + "\": \"" + pathToUtf8(parent) + "\" has multiple case-insensitive matches for \"" + name + "\":";
             for (const std::string& match : matches)
             {
                 message += " \"";

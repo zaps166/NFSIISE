@@ -29,10 +29,11 @@ public:
 
     static std::optional<GlContext> create(SDL_Window* window, GlApiKind kind, std::string& error);
 
-    /* Desktop GL 2.0 first, GLES2 as the fallback. */
+    /* Desktop GL 2.0 first, GLES2 as the fallback; GLES2 only on Android. */
     static std::optional<GlContext> createPreferred(SDL_Window* window, std::string& error);
 
     bool makeCurrent(std::string& error);
+    bool adoptCurrent(std::string& error);
     bool swap();
     bool setVsync(bool enabled, std::string& error);
     void close();

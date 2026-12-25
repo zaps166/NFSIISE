@@ -252,6 +252,7 @@ bool GlBackend::initialize(std::string& error)
     m_textureIds.assign(TEXTURE_MEMORY_SIZE / 4, 0);
     m_gameVertexSource = nullptr;
     m_initialized = true;
+    bindGameProgram();
     return true;
 }
 

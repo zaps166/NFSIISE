@@ -3,6 +3,7 @@
 #include "abi/handle.hpp"
 #include "app/wrapper.hpp"
 #include "win32/error.hpp"
+#include "win32/user32.hpp"
 
 #include <atomic>
 #include <chrono>
@@ -395,6 +396,11 @@ std::int32_t LeaveCriticalSection_wrap(void* criticalSection)
 
     auto* mutex = static_cast<std::recursive_timed_mutex*>(nfsGuestPtr(section->mutex));
     mutex->unlock();
+#ifdef __ANDROID__
+    /* Modal waits poll the game's internal input queue under this lock without
+     * rendering; pump SDL events on the game thread after releasing it. */
+    nfs::win32::pumpEvents(true);
+#endif
     return 1;
 }
 
