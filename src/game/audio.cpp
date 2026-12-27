@@ -220,7 +220,18 @@ std::int32_t iSNDdirectstart_(std::int32_t arg0, void* arg1)
     }
 
     const SDL_AudioSpec inputSpec{SDL_AUDIO_S16, 2, static_cast<int>(OUTPUT_RATE)};
-    SDL_AudioStream* stream = SDL_OpenAudioDeviceStream(SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK, &inputSpec, audioCallback, nullptr);
+    SDL_AudioStream* stream = SDL_OpenAudioDeviceStream(SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK, nullptr, audioCallback, nullptr);
+    if (stream != nullptr && !SDL_SetAudioStreamFormat(stream, &inputSpec, nullptr))
+    {
+        std::fprintf(stderr, "nfs2se: audio format setup failed, running silently: %s\n", SDL_GetError());
+        g_active.store(false, std::memory_order_release);
+        SDL_SetAudioStreamGetCallback(stream, nullptr, nullptr);
+        SDL_DestroyAudioStream(stream);
+        stream = nullptr;
+        g_fallbackPull = true;
+        g_active.store(true, std::memory_order_release);
+    }
+
     if (stream != nullptr)
     {
         SDL_AudioSpec actualInput{};
@@ -246,7 +257,7 @@ std::int32_t iSNDdirectstart_(std::int32_t arg0, void* arg1)
             g_active.store(true, std::memory_order_release);
         }
     }
-    else
+    else if (!g_fallbackPull)
     {
         std::fprintf(stderr, "nfs2se: audio device unavailable, running silently: %s\n", SDL_GetError());
         g_fallbackPull = true;
