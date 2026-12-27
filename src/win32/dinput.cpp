@@ -2,6 +2,7 @@
 
 #include "abi/guest.hpp"
 #include "abi/win32.hpp"
+#include "app/config.hpp"
 #include "app/wrapper.hpp"
 #include "glide/glide.hpp"
 #include "platform/window.hpp"
@@ -96,7 +97,8 @@ WindowDisplayMapping windowDisplayMapping(
     int windowHeight,
     int pixelWidth,
     int pixelHeight,
-    int displayMode)
+    int displayMode,
+    bool fullAspectFrame)
 {
     if (windowWidth <= 0)
     {
@@ -116,7 +118,9 @@ WindowDisplayMapping windowDisplayMapping(
     }
 
     const nfs::glide::DisplayRect pixelRect =
-        nfs::glide::displayRectForMode(pixelWidth, pixelHeight, displayMode);
+        displayMode == nfs::app::DISPLAY_MODE_WIDESCREEN && !fullAspectFrame
+            ? nfs::glide::fitDisplayRect(pixelWidth, pixelHeight, false)
+            : nfs::glide::displayRectForMode(pixelWidth, pixelHeight, displayMode);
     if (pixelRect.width <= 0 || pixelRect.height <= 0)
     {
         return WindowDisplayMapping{
@@ -205,7 +209,8 @@ nfs::win32::dinput_detail::WindowDisplayMapping currentDisplayMapping()
         windowHeight,
         pixelWidth,
         pixelHeight,
-        nfs::app::g_displayMode);
+        nfs::app::g_displayMode.load(std::memory_order_relaxed),
+        nfs::app::g_presentedFullAspect.load(std::memory_order_acquire));
 }
 
 constexpr std::uint32_t MOUSE_GUID = 0x6F1D2B60;

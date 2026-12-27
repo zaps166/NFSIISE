@@ -2,6 +2,26 @@ plugins {
     id 'com.android.application'
 }
 
+def bundledTextFiles = [
+    'text.eng', 'text.fre', 'text.ger', 'text.ita', 'text.spa', 'text.swe'
+]
+def bundledTextSourceDir = rootProject.file('../../Need For Speed II SE')
+def bundledTextAssetsDir = layout.buildDirectory.dir('generated/bundledTextAssets')
+
+def syncBundledTextAssets = tasks.register('syncBundledTextAssets', Sync) {
+    from(bundledTextSourceDir) {
+        include bundledTextFiles
+    }
+    into(bundledTextAssetsDir)
+    doFirst {
+        bundledTextFiles.each { name ->
+            if (!new File(bundledTextSourceDir, name).isFile()) {
+                throw new GradleException("Missing bundled translation file: ${new File(bundledTextSourceDir, name)}")
+            }
+        }
+    }
+}
+
 android {
     namespace = 'org.zaps166.NFSIISE'
     compileSdk = 36
@@ -20,6 +40,12 @@ android {
                 arguments '-DANDROID_STL=c++_static'
                 abiFilters 'arm64-v8a', 'armeabi-v7a'
             }
+        }
+    }
+
+    sourceSets {
+        main {
+            assets.srcDirs += bundledTextAssetsDir.get().asFile
         }
     }
 
@@ -44,4 +70,14 @@ android {
 
 dependencies {
     implementation fileTree(dir: 'libs', include: ['*.aar'])
+}
+
+tasks.named('preBuild') {
+    dependsOn syncBundledTextAssets
+}
+
+tasks.configureEach { task ->
+    if (task.name.startsWith('merge') && task.name.endsWith('Assets')) {
+        task.dependsOn(syncBundledTextAssets)
+    }
 }

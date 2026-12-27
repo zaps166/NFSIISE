@@ -14,6 +14,15 @@ option(NFS_BUILD_TESTS "Build tests" OFF)
 option(NFS_SANITIZE "Build with AddressSanitizer and UndefinedBehaviorSanitizer" OFF)
 option(NFS_LTO "Enable link-time optimization in optimized builds" ON)
 
+set(NFS_LTO_FLAG "")
+if(NFS_LTO)
+    if(CMAKE_CXX_COMPILER_ID STREQUAL "GNU")
+        set(NFS_LTO_FLAG "-flto=auto")
+    elseif(CMAKE_CXX_COMPILER_ID MATCHES "Clang")
+        set(NFS_LTO_FLAG "-flto")
+    endif()
+endif()
+
 if(NOT CMAKE_BUILD_TYPE AND NOT CMAKE_CONFIGURATION_TYPES)
     set(CMAKE_BUILD_TYPE Debug CACHE STRING "Build type" FORCE)
 endif()
@@ -50,10 +59,10 @@ function(nfs_common_target target)
             _FILE_OFFSET_BITS=64)
     endif()
 
-    if(NFS_LTO AND CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+    if(NFS_LTO AND NOT NFS_LTO_FLAG STREQUAL "")
         foreach(config Release RelWithDebInfo MinSizeRel)
-            target_compile_options(${target} PRIVATE $<$<CONFIG:${config}>:-flto>)
-            target_link_options(${target} PRIVATE $<$<CONFIG:${config}>:-flto>)
+            target_compile_options(${target} PRIVATE $<$<CONFIG:${config}>:${NFS_LTO_FLAG}>)
+            target_link_options(${target} PRIVATE $<$<CONFIG:${config}>:${NFS_LTO_FLAG}>)
         endforeach()
     endif()
 endfunction()
@@ -84,6 +93,7 @@ set(NFS_WRAPPER_SOURCES
     app/wrapper.cpp
     game/audio.cpp
     game/cockpit.cpp
+    game/hud.cpp
     game/texture.cpp
     game/timer.cpp
     game/widescreen.cpp
@@ -115,6 +125,7 @@ set(NFS_WRAPPER_HEADERS
     app/wrapper.hpp
     game/audio.hpp
     game/cockpit.hpp
+    game/hud.hpp
     game/texture.hpp
     game/timer.hpp
     game/widescreen.hpp
@@ -175,7 +186,6 @@ add_custom_command(
 if(ANDROID)
     add_library(${PROJECT_NAME} SHARED
         app/main.cpp
-        app/android.cpp
         "${NFS_GAME_CPP}")
     set_target_properties(${PROJECT_NAME} PROPERTIES OUTPUT_NAME "main")
 else()

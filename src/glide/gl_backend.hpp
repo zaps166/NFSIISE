@@ -41,7 +41,8 @@ public:
 
     std::uint32_t createOverlayTexture(std::uint32_t width, std::uint32_t height, const std::uint8_t* rgba) override;
     void destroyOverlayTexture(std::uint32_t texture) override;
-    void drawOverlay(std::uint32_t texture, const OverlayVertex* vertices, std::size_t count, std::int32_t mirrorTarget) override;
+    void drawOverlay(std::uint32_t texture, std::uint32_t maskTexture, const OverlayVertex* vertices, std::size_t count, std::int32_t mirrorTarget) override;
+    float overlayAspectFactor() const override;
     void setMirrorTarget(std::int32_t index) override;
 
 private:
@@ -69,18 +70,26 @@ private:
     void restoreProgram();
     void setGameVertexPointers(const BatchVertex* vertices);
 
-    void recreateTarget(int height);
+    void recreateTarget(int width, int height);
     void destroyTarget();
     bool checkTarget();
     bool createMirrorTargets(std::int32_t width, std::int32_t height);
     void destroyMirrorTargets();
     GLuint activeFramebuffer() const;
 
+    /* Active logical content rect inside the render target, in top-down FBO
+     * pixels. Mode 3 centers a 4:3 rect for menus, loading and the pause menu,
+     * and fills the target while a race frame is active. */
+    bool fullAspectLayout() const;
+    DisplayRect contentRect() const;
+    void applyClip();
+    void refreshClipIfStale();
     void clearUnusedArea(const DisplayRect& display);
     bool windowPixels(int& width, int& height) const;
 
     static constexpr std::int32_t TEXTURE_UNIT = 0;
     static constexpr std::int32_t MIRROR_TEXTURE_UNIT = 1;
+    static constexpr std::int32_t MASK_TEXTURE_UNIT = 2;
     static constexpr std::int32_t MIRROR_TARGET_COUNT = 2;
 
     const platform::GlApi* m_api = nullptr;
@@ -114,6 +123,7 @@ private:
     GLint m_overlayColor = -1;
     GLint m_overlayTextureEnabled = -1;
     GLint m_overlayMirrorTexture = -1;
+    GLint m_overlayMirrorMaskTexture = -1;
     GLint m_overlayMirrorMode = -1;
 
     GLuint m_currentProgram = 0;
@@ -125,9 +135,19 @@ private:
     GLuint m_mirrorColorTextures[MIRROR_TARGET_COUNT] = {};
     GLuint m_mirrorDepthBuffers[MIRROR_TARGET_COUNT] = {};
     std::int32_t m_activeTarget = 0;
+    std::int32_t m_targetWidth = 0;
     std::int32_t m_targetHeight = 0;
+    std::int32_t m_targetDisplayMode = -1;
     std::int32_t m_windowWidth = 0;
     std::int32_t m_windowHeight = 0;
+    std::int32_t m_clipMinX = 0;
+    std::int32_t m_clipMinY = 0;
+    std::int32_t m_clipMaxX = 640;
+    std::int32_t m_clipMaxY = 480;
+    std::int32_t m_clipTargetWidth = 0;
+    std::int32_t m_clipTargetHeight = 0;
+    bool m_clipFullAspect = false;
+    mutable bool m_frameFullAspect = false;
 
     bool m_depthMask = true;
     GLenum m_blendDestination = GL_ONE_MINUS_SRC_ALPHA;
@@ -141,7 +161,7 @@ private:
     GLint m_viewport[4] = {};
     GLint m_scissor[4] = {};
     std::int32_t m_activeTextureUnit = TEXTURE_UNIT;
-    GLuint m_boundTexture[MIRROR_TEXTURE_UNIT + 1] = {};
+    GLuint m_boundTexture[MASK_TEXTURE_UNIT + 1] = {};
 };
 
 std::unique_ptr<IGlideBackend> createGlBackend(std::string& error);

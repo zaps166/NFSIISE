@@ -21,7 +21,6 @@ struct Config
     std::string renderer = "auto";
     bool startFullscreen = true;
     bool vsync = true;
-    int displayMode = DISPLAY_MODE_ASPECT_4_3;
     bool trackWindowFocus = false;
     win32::JoystickConfig joystick{};
     win32::NetworkSettings network{};
@@ -44,11 +43,6 @@ Config parseConfig(std::string_view text, std::vector<std::string>& warnings);
  * in canonical form; otherwise the file is left untouched. Applies the result
  * to the wrapper globals. A syntax error shows a message box and exits. */
 void loadConfig();
-
-/* Toggles video.display_mode between 4:3 aspect fit and experimental
- * widescreen and persists it to configPath(). Returns the new display mode,
- * or -1 if the config cannot be read or written. */
-int toggleWidescreenDisplayMode();
 
 /* Maps supported language names to the game's internal 0..5 index. */
 int languageIndexFromName(std::string_view name);

@@ -5,6 +5,7 @@
 #include "platform/window.hpp"
 
 #include <algorithm>
+#include <atomic>
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
@@ -129,6 +130,7 @@ varying vec4 vColor;
 
 uniform sampler2D uTextureSampler;
 uniform sampler2D uMirrorSampler;
+uniform sampler2D uMirrorMaskSampler;
 uniform float uTextureEnabled;
 uniform float uMirrorMode;
 
@@ -137,12 +139,12 @@ void main()
     vec4 texel = texture2D(uTextureSampler, vTexCoord);
     if (uMirrorMode > 0.5)
     {
-        if (texel.a <= 0.001)
+        if (texture2D(uMirrorMaskSampler, vTexCoord).r > 0.5)
         {
             gl_FragColor = vec4(texture2D(uMirrorSampler, vScreenCoord).rgb, 1.0);
             return;
         }
-        if (texel.a < 0.99)
+        if (texel.a <= 0.0)
         {
             discard;
         }
@@ -220,6 +222,7 @@ bool GlBackend::initialize(std::string& error)
     m_activeTextureUnit = TEXTURE_UNIT;
     m_boundTexture[0] = 0;
     m_boundTexture[1] = 0;
+    m_boundTexture[2] = 0;
     const auto* version = reinterpret_cast<const char*>(m_api->getString(GL_VERSION));
     const auto* renderer = reinterpret_cast<const char*>(m_api->getString(GL_RENDERER));
     std::printf(
@@ -333,6 +336,7 @@ void GlBackend::shutdown()
     m_textureIds.clear();
     m_boundTexture[0] = 0;
     m_boundTexture[1] = 0;
+    m_boundTexture[2] = 0;
     m_initialized = false;
 }
 
@@ -461,10 +465,12 @@ bool GlBackend::createPrograms(std::string& error)
     m_overlayColor = m_api->getAttribLocation(m_overlayProgram, "aColor");
     m_overlayTextureEnabled = m_api->getUniformLocation(m_overlayProgram, "uTextureEnabled");
     m_overlayMirrorTexture = m_api->getUniformLocation(m_overlayProgram, "uMirrorSampler");
+    m_overlayMirrorMaskTexture = m_api->getUniformLocation(m_overlayProgram, "uMirrorMaskSampler");
     m_overlayMirrorMode = m_api->getUniformLocation(m_overlayProgram, "uMirrorMode");
     m_api->useProgram(m_overlayProgram);
     m_api->uniform1i(m_api->getUniformLocation(m_overlayProgram, "uTextureSampler"), TEXTURE_UNIT);
     m_api->uniform1i(m_overlayMirrorTexture, MIRROR_TEXTURE_UNIT);
+    m_api->uniform1i(m_overlayMirrorMaskTexture, MASK_TEXTURE_UNIT);
     m_api->uniform1f(m_overlayTextureEnabled, 0.0F);
     m_api->uniform1f(m_overlayMirrorMode, 0.0F);
 
@@ -499,15 +505,29 @@ bool GlBackend::syncWindowSize()
     m_windowWidth = width;
     m_windowHeight = height;
 
-    const bool fixedTarget = nfs::app::g_displayMode == nfs::app::DISPLAY_MODE_INTEGER_SCALING ||
-                             nfs::app::g_displayMode == nfs::app::DISPLAY_MODE_BILINEAR_640X480;
-    const int targetHeight = fixedTarget ? 480 : std::min(width, height);
-    if (targetHeight == m_targetHeight && m_framebuffer != 0)
+    const std::int32_t displayMode = nfs::app::g_displayMode.load(std::memory_order_relaxed);
+    const bool fixedTarget = displayMode == nfs::app::DISPLAY_MODE_INTEGER_SCALING ||
+                             displayMode == nfs::app::DISPLAY_MODE_BILINEAR_640X480;
+    const bool anyAspect = displayMode == nfs::app::DISPLAY_MODE_WIDESCREEN;
+    int targetWidth = 0;
+    int targetHeight = 0;
+    if (anyAspect)
+    {
+        targetWidth = width;
+        targetHeight = height;
+    }
+    else
+    {
+        targetHeight = fixedTarget ? 480 : std::min(width, height);
+        targetWidth = targetHeight * 4 / 3;
+    }
+    if (targetWidth == m_targetWidth && targetHeight == m_targetHeight &&
+        displayMode == m_targetDisplayMode && m_framebuffer != 0)
     {
         return false;
     }
 
-    recreateTarget(targetHeight);
+    recreateTarget(targetWidth, targetHeight);
     return true;
 }
 
@@ -552,7 +572,9 @@ void GlBackend::destroyTarget()
         m_api->deleteFramebuffers(1, &m_framebuffer);
         m_framebuffer = 0;
     }
+    m_targetWidth = 0;
     m_targetHeight = 0;
+    m_targetDisplayMode = -1;
 }
 
 bool GlBackend::checkTarget()
@@ -572,6 +594,45 @@ GLuint GlBackend::activeFramebuffer() const
         return m_framebuffer;
     }
     return m_mirrorFramebuffers[m_activeTarget - 1];
+}
+
+float GlBackend::overlayAspectFactor() const
+{
+    const DisplayRect content = contentRect();
+    if (content.width <= 0 || content.height <= 0)
+    {
+        return 1.0F;
+    }
+    const float scaleX = static_cast<float>(content.width) / 640.0F;
+    const float scaleY = static_cast<float>(content.height) / 480.0F;
+    return scaleX / scaleY;
+}
+
+bool GlBackend::fullAspectLayout() const
+{
+    return nfs::app::g_displayMode.load(std::memory_order_relaxed) == nfs::app::DISPLAY_MODE_WIDESCREEN &&
+           nfs::app::g_fullAspectFrame.load(std::memory_order_relaxed) &&
+           !nfs::app::g_pauseMenuOverlay.load(std::memory_order_relaxed);
+}
+
+DisplayRect GlBackend::contentRect() const
+{
+    if (m_targetWidth <= 0 || m_targetHeight <= 0)
+    {
+        return DisplayRect{};
+    }
+
+    const std::int32_t displayMode = nfs::app::g_displayMode.load(std::memory_order_relaxed);
+    const bool fullAspect = fullAspectLayout();
+    /* Remember the content layout of the frame being rendered so swap() can
+     * publish it to the input thread with the presented frame. */
+    m_frameFullAspect = fullAspect;
+    if (displayMode == nfs::app::DISPLAY_MODE_WIDESCREEN && !fullAspect)
+    {
+        return fitDisplayRect(m_targetWidth, m_targetHeight, false);
+    }
+
+    return DisplayRect{0, 0, m_targetWidth, m_targetHeight};
 }
 
 bool GlBackend::createMirrorTargets(std::int32_t width, std::int32_t height)
@@ -616,12 +677,13 @@ bool GlBackend::createMirrorTargets(std::int32_t width, std::int32_t height)
     return true;
 }
 
-void GlBackend::recreateTarget(int height)
+void GlBackend::recreateTarget(int width, int height)
 {
     destroyTarget();
 
-    const std::int32_t width = height * 4 / 3;
+    m_targetWidth = width;
     m_targetHeight = height;
+    m_targetDisplayMode = nfs::app::g_displayMode.load(std::memory_order_relaxed);
 
     m_api->genFramebuffers(1, &m_framebuffer);
     m_api->bindFramebuffer(GL_FRAMEBUFFER, m_framebuffer);
@@ -629,7 +691,8 @@ void GlBackend::recreateTarget(int height)
     m_api->genTextures(1, &m_colorTexture);
     bindTextureId(m_colorTexture);
     m_api->texImage2D(GL_TEXTURE_2D, 0, GL_RGBA, width, height, 0, GL_RGBA, GL_UNSIGNED_BYTE, nullptr);
-    const GLint magFilter = nfs::app::g_displayMode == nfs::app::DISPLAY_MODE_BILINEAR_640X480
+    const GLint magFilter = nfs::app::g_displayMode.load(std::memory_order_relaxed) ==
+                                    nfs::app::DISPLAY_MODE_BILINEAR_640X480
                                 ? GL_LINEAR
                                 : GL_NEAREST;
     m_api->texParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, magFilter);
@@ -666,21 +729,51 @@ void GlBackend::recreateTarget(int height)
 
 void GlBackend::setClip(std::int32_t minX, std::int32_t minY, std::int32_t maxX, std::int32_t maxY)
 {
-    if (m_targetHeight == 0)
+    m_clipMinX = minX;
+    m_clipMinY = minY;
+    m_clipMaxX = maxX;
+    m_clipMaxY = maxY;
+    applyClip();
+}
+
+void GlBackend::refreshClipIfStale()
+{
+    if (m_clipFullAspect != fullAspectLayout() || m_clipTargetWidth != m_targetWidth ||
+        m_clipTargetHeight != m_targetHeight)
+    {
+        applyClip();
+    }
+}
+
+void GlBackend::applyClip()
+{
+    const DisplayRect content = contentRect();
+    if (m_targetHeight == 0 || content.width <= 0 || content.height <= 0)
     {
         return;
     }
 
-    const float ratio = static_cast<float>(m_targetHeight) / 480.0F;
+    const std::int32_t minX = m_clipMinX;
+    const std::int32_t minY = m_clipMinY;
+    const std::int32_t maxX = m_clipMaxX;
+    const std::int32_t maxY = m_clipMaxY;
 
-    const std::int32_t scaledMinX = static_cast<std::int32_t>(static_cast<float>(minX) * ratio);
-    const std::int32_t scaledMinY = static_cast<std::int32_t>(static_cast<float>(minY) * ratio);
-    const std::int32_t scaledMaxX = static_cast<std::int32_t>(static_cast<float>(maxX) * ratio + 0.5F);
-    const std::int32_t scaledMaxY = static_cast<std::int32_t>(static_cast<float>(maxY) * ratio + 0.5F);
+    const float ratioX = static_cast<float>(content.width) / 640.0F;
+    const float ratioY = static_cast<float>(content.height) / 480.0F;
+    const std::int32_t scaledMinX = static_cast<std::int32_t>(static_cast<float>(minX) * ratioX);
+    const std::int32_t scaledMinY = static_cast<std::int32_t>(static_cast<float>(minY) * ratioY);
+    const std::int32_t scaledMaxX = static_cast<std::int32_t>(static_cast<float>(maxX) * ratioX + 0.5F);
+    const std::int32_t scaledMaxY = static_cast<std::int32_t>(static_cast<float>(maxY) * ratioY + 0.5F);
 
-    setViewport(scaledMinX, m_targetHeight - scaledMaxY, scaledMaxX - scaledMinX, scaledMaxY - scaledMinY);
-    setScissor(scaledMinX, m_targetHeight - scaledMaxY, scaledMaxX - scaledMinX, scaledMaxY - scaledMinY);
-    m_api->lineWidth(2.0F * ratio);
+    const std::int32_t viewX = content.x + scaledMinX;
+    const std::int32_t viewY = content.y + scaledMinY;
+    const std::int32_t viewWidth = scaledMaxX - scaledMinX;
+    const std::int32_t viewHeight = scaledMaxY - scaledMinY;
+    const std::int32_t viewportY = m_targetHeight - viewY - viewHeight;
+
+    setViewport(viewX, viewportY, viewWidth, viewHeight);
+    setScissor(viewX, viewportY, viewWidth, viewHeight);
+    m_api->lineWidth(2.0F * ratioY);
 
     float matrix[16] = {};
     matrix[0] = 1.0F;
@@ -702,8 +795,8 @@ void GlBackend::setClip(std::int32_t minX, std::int32_t minY, std::int32_t maxX,
     matrix[13] = -static_cast<float>(scaledMaxY + scaledMinY) / topBottom;
     matrix[14] = -(farPlane + nearPlane) / farNear;
 
-    matrix[0] *= ratio;
-    matrix[5] *= ratio;
+    matrix[0] *= ratioX;
+    matrix[5] *= ratioY;
 
     if (m_currentProgram != m_gameProgram)
     {
@@ -711,6 +804,10 @@ void GlBackend::setClip(std::int32_t minX, std::int32_t minY, std::int32_t maxX,
         m_currentProgram = m_gameProgram;
     }
     m_api->uniformMatrix4fv(m_gameMatrix, 1, GL_FALSE, matrix);
+
+    m_clipFullAspect = fullAspectLayout();
+    m_clipTargetWidth = m_targetWidth;
+    m_clipTargetHeight = m_targetHeight;
 }
 
 void GlBackend::clear(std::uint32_t color, std::uint8_t alpha, std::uint16_t depth)
@@ -721,19 +818,46 @@ void GlBackend::clear(std::uint32_t color, std::uint8_t alpha, std::uint16_t dep
     const float clearAlpha = static_cast<float>(alpha) / 255.0F;
     const float clearDepth = static_cast<float>(depth) / 65535.0F;
 
-    m_api->clearColor(red, green, blue, clearAlpha);
-    if (m_kind == platform::GlApiKind::Es)
-    {
-        if (m_api->clearDepthf != nullptr)
+    auto setClearDepth = [this](float value) {
+        if (m_kind == platform::GlApiKind::Es)
         {
-            m_api->clearDepthf(clearDepth);
+            if (m_api->clearDepthf != nullptr)
+            {
+                m_api->clearDepthf(value);
+            }
         }
-    }
-    else if (m_api->clearDepth != nullptr)
+        else if (m_api->clearDepth != nullptr)
+        {
+            m_api->clearDepth(static_cast<double>(value));
+        }
+    };
+
+    const DisplayRect content = contentRect();
+    const bool fullTarget = content.width <= 0 || content.height <= 0 ||
+                            (content.x == 0 && content.y == 0 && content.width == m_targetWidth &&
+                             content.height == m_targetHeight);
+    if (fullTarget)
     {
-        m_api->clearDepth(static_cast<double>(clearDepth));
+        /* Respect the game's clip window: sub-view clears such as the HUD
+         * rear-view mirror must not wipe the rest of the frame. */
+        refreshClipIfStale();
+        m_api->clearColor(red, green, blue, clearAlpha);
+        setClearDepth(clearDepth);
+        m_api->clear(GL_DEPTH_BUFFER_BIT | GL_COLOR_BUFFER_BIT);
+        return;
     }
+
+    const GLint savedScissor[4] = {m_scissor[0], m_scissor[1], m_scissor[2], m_scissor[3]};
+    setScissor(0, 0, m_targetWidth, m_targetHeight);
+    m_api->clearColor(0.0F, 0.0F, 0.0F, 1.0F);
+    setClearDepth(clearDepth);
     m_api->clear(GL_DEPTH_BUFFER_BIT | GL_COLOR_BUFFER_BIT);
+
+    const std::int32_t contentY = m_targetHeight - content.y - content.height;
+    setScissor(content.x, contentY, content.width, content.height);
+    m_api->clearColor(red, green, blue, clearAlpha);
+    m_api->clear(GL_COLOR_BUFFER_BIT);
+    setScissor(savedScissor[0], savedScissor[1], savedScissor[2], savedScissor[3]);
 }
 
 void GlBackend::setBlend(std::int32_t destinationFactor)
@@ -918,6 +1042,7 @@ void GlBackend::drawTriangles(const BatchVertex* vertices, std::size_t count)
     {
         bindGameProgram();
     }
+    refreshClipIfStale();
 
     setGameVertexPointers(vertices);
     m_api->drawArrays(GL_TRIANGLES, 0, static_cast<GLsizei>(count));
@@ -934,6 +1059,7 @@ void GlBackend::drawLines(const BatchVertex* vertices, std::size_t count)
     {
         bindGameProgram();
     }
+    refreshClipIfStale();
 
     setGameVertexPointers(vertices);
     m_api->drawArrays(GL_LINES, 0, static_cast<GLsizei>(count));
@@ -994,7 +1120,8 @@ bool GlBackend::swap()
 
     bindDisplayProgram();
 
-    const DisplayRect display = displayRectForMode(width, height, nfs::app::g_displayMode);
+    const DisplayRect display = displayRectForMode(
+        width, height, nfs::app::g_displayMode.load(std::memory_order_relaxed));
     clearUnusedArea(display);
 
     setViewport(display.x, height - display.height - display.y, display.width, display.height);
@@ -1008,6 +1135,7 @@ bool GlBackend::swap()
     {
         SDL_GL_SwapWindow(nfs::app::g_window->handle());
     }
+    nfs::app::g_presentedFullAspect.store(m_frameFullAspect, std::memory_order_release);
 
     bool resized = false;
     if (sizeChanged || nfs::app::g_windowResized)
@@ -1074,6 +1202,7 @@ void GlBackend::destroyTextures()
     m_paletteBuffer.clear();
     m_boundTexture[0] = 0;
     m_boundTexture[1] = 0;
+    m_boundTexture[2] = 0;
     m_gameVertexSource = nullptr;
 }
 
@@ -1227,8 +1356,8 @@ std::uint32_t GlBackend::createOverlayTexture(std::uint32_t width, std::uint32_t
         return 0;
     }
     bindTextureId(id);
-    m_api->texParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
-    m_api->texParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+    m_api->texParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+    m_api->texParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
     m_api->texParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
     m_api->texParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
     m_api->texImage2D(
@@ -1271,25 +1400,32 @@ void GlBackend::destroyOverlayTexture(std::uint32_t texture)
     }
 }
 
-void GlBackend::drawOverlay(std::uint32_t texture, const OverlayVertex* vertices, std::size_t count, std::int32_t mirrorTarget)
+void GlBackend::drawOverlay(std::uint32_t texture, std::uint32_t maskTexture, const OverlayVertex* vertices, std::size_t count, std::int32_t mirrorTarget)
 {
     if (!m_initialized || m_framebuffer == 0 || vertices == nullptr || count == 0)
     {
         return;
     }
 
+    refreshClipIfStale();
+
     const bool mirrored = mirrorTarget >= 0 && mirrorTarget < MIRROR_TARGET_COUNT &&
+                          maskTexture != 0 &&
                           m_mirrorFramebuffers[mirrorTarget] != 0 && m_mirrorColorTextures[mirrorTarget] != 0;
 
     const GLint viewport[4] = {m_viewport[0], m_viewport[1], m_viewport[2], m_viewport[3]};
     const GLint scissorBox[4] = {m_scissor[0], m_scissor[1], m_scissor[2], m_scissor[3]};
     const GLuint previousTexture = m_boundTexture[static_cast<std::size_t>(TEXTURE_UNIT)];
     GLuint previousMirrorTexture = 0;
+    GLuint previousMaskTexture = 0;
     if (mirrored)
     {
         setActiveTextureUnit(MIRROR_TEXTURE_UNIT);
         previousMirrorTexture = m_boundTexture[static_cast<std::size_t>(MIRROR_TEXTURE_UNIT)];
         bindTextureId(m_mirrorColorTextures[mirrorTarget]);
+        setActiveTextureUnit(MASK_TEXTURE_UNIT);
+        previousMaskTexture = m_boundTexture[static_cast<std::size_t>(MASK_TEXTURE_UNIT)];
+        bindTextureId(static_cast<GLuint>(maskTexture));
         setActiveTextureUnit(TEXTURE_UNIT);
     }
 
@@ -1303,9 +1439,9 @@ void GlBackend::drawOverlay(std::uint32_t texture, const OverlayVertex* vertices
     m_api->blendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
     m_api->depthMask(GL_FALSE);
 
-    const std::int32_t targetWidth = m_targetHeight * 4 / 3;
-    setViewport(0, 0, targetWidth, m_targetHeight);
-    setScissor(0, 0, targetWidth, m_targetHeight);
+    const DisplayRect content = contentRect();
+    setViewport(content.x, m_targetHeight - content.y - content.height, content.width, content.height);
+    setScissor(content.x, m_targetHeight - content.y - content.height, content.width, content.height);
 
     if (m_gamePosition >= 0)
     {
@@ -1367,6 +1503,8 @@ void GlBackend::drawOverlay(std::uint32_t texture, const OverlayVertex* vertices
         m_api->uniform1f(m_overlayMirrorMode, 0.0F);
         setActiveTextureUnit(MIRROR_TEXTURE_UNIT);
         bindTextureId(previousMirrorTexture);
+        setActiveTextureUnit(MASK_TEXTURE_UNIT);
+        bindTextureId(previousMaskTexture);
         setActiveTextureUnit(TEXTURE_UNIT);
     }
 
@@ -1404,8 +1542,7 @@ void GlBackend::setMirrorTarget(std::int32_t index)
     }
 
     const GLint scissorBox[4] = {m_scissor[0], m_scissor[1], m_scissor[2], m_scissor[3]};
-    const std::int32_t targetWidth = m_targetHeight * 4 / 3;
-    setScissor(0, 0, targetWidth, m_targetHeight);
+    setScissor(0, 0, m_targetWidth, m_targetHeight);
     m_api->clearColor(0.0F, 0.0F, 0.0F, 1.0F);
     if (m_kind == platform::GlApiKind::Es)
     {

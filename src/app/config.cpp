@@ -35,7 +35,6 @@ constexpr std::string_view CONFIG_HEADER = "# NFS II SE configuration\n"
                                             "# language: auto (system language, English fallback), english, german, french, spanish, italian or swedish\n"
                                             "# video.renderer: auto, opengl2 or gles2\n"
                                             "# video.start_fullscreen: start in desktop fullscreen (Alt+Enter toggles)\n"
-                                            "# video.display_mode: 0 = integer scaling 640x480, 1 = bilinear scaled 640x480 (4:3), 2 = 4:3 aspect fit (default), 3 = experimental widescreen hor+ (max 1.9:1)\n"
                                             "# network.port: TCP port used for network play\n"
                                             "\n";
 
@@ -309,7 +308,6 @@ toml::table configTable(const Config& config)
     root.insert_or_assign("language", config.language);
 
     toml::table video;
-    video.insert_or_assign("display_mode", static_cast<std::int64_t>(config.displayMode));
     video.insert_or_assign("renderer", config.renderer);
     video.insert_or_assign("start_fullscreen", config.startFullscreen);
     video.insert_or_assign("vsync", config.vsync);
@@ -379,7 +377,7 @@ void applyRoot(const toml::table& root, Config& config, std::vector<std::string>
 
     if (const toml::table* video = section(root, "video", warnings))
     {
-        warnUnknownKeys(*video, "video", {"renderer", "start_fullscreen", "vsync", "display_mode"}, warnings);
+        warnUnknownKeys(*video, "video", {"renderer", "start_fullscreen", "vsync"}, warnings);
 
         const std::string defaultRenderer = config.renderer;
         config.renderer = readString(*video, "renderer", config.renderer, "video", warnings);
@@ -391,14 +389,6 @@ void applyRoot(const toml::table& root, Config& config, std::vector<std::string>
 
         config.startFullscreen = readBool(*video, "start_fullscreen", config.startFullscreen, "video", warnings);
         config.vsync = readBool(*video, "vsync", config.vsync, "video", warnings);
-        config.displayMode = static_cast<int>(readIntRange(
-            *video,
-            "display_mode",
-            config.displayMode,
-            DISPLAY_MODE_INTEGER_SCALING,
-            DISPLAY_MODE_WIDESCREEN,
-            "video",
-            warnings));
     }
 
     if (const toml::table* input = section(root, "input", warnings))
@@ -435,7 +425,6 @@ void applyConfig(const Config& config)
 {
     g_startFullscreen = config.startFullscreen;
     g_vsync = config.vsync ? 1 : 0;
-    g_displayMode = config.displayMode;
     g_trackWindowFocus = config.trackWindowFocus;
 
     if (!setRendererRequest(config.renderer))
@@ -601,39 +590,6 @@ void loadConfig()
         std::fprintf(stderr, "config: %s\n", message.c_str());
     }
     applyConfig(g_config);
-}
-
-int toggleWidescreenDisplayMode()
-{
-    Config updated{};
-    const std::filesystem::path path = configPath();
-    std::error_code error;
-    if (std::filesystem::exists(path, error))
-    {
-        const std::optional<std::string> text = readConfigFile(path);
-        if (!text)
-        {
-            return -1;
-        }
-        std::vector<std::string> warnings;
-        try
-        {
-            updated = parseConfigText(*text, warnings, nullptr);
-        }
-        catch (const std::runtime_error&)
-        {
-            return -1;
-        }
-    }
-
-    const int newMode = updated.displayMode == DISPLAY_MODE_WIDESCREEN ? DISPLAY_MODE_ASPECT_4_3 : DISPLAY_MODE_WIDESCREEN;
-    updated.displayMode = newMode;
-    if (!writeConfigFile(path, serializeConfig(updated)))
-    {
-        return -1;
-    }
-
-    return newMode;
 }
 
 }

@@ -1,5 +1,6 @@
 #pragma once
 
+#include <atomic>
 #include <cstdint>
 #include <memory>
 #include <mutex>
@@ -22,9 +23,21 @@ extern std::unique_ptr<platform::GlContext> g_glContext;
 extern std::int32_t g_windowWidth;
 extern std::int32_t g_windowHeight;
 extern std::int32_t g_vsync;
-extern std::int32_t g_displayMode;
+/* Current display mode from the game's Graphics Options (default any aspect
+ * ratio). Synced from the game config at render time. */
+extern std::atomic<std::int32_t> g_displayMode;
 extern bool g_startFullscreen;
 extern bool g_windowResized;
+/* True while a race frame renders full-window aspect in display mode 3.
+ * Reset at the end of each race frame; menu/loading frames stay 4:3. */
+extern std::atomic<bool> g_fullAspectFrame;
+/* True when the last presented frame drew full-window content in display mode
+ * 3. Published by the renderer for input coordinate mapping; frontend menus
+ * render in a centered 4:3 rectangle. */
+extern std::atomic<bool> g_presentedFullAspect;
+/* True while the paused-race 2D pause menu draws a centered 4:3 overlay on
+ * top of a full-aspect 3D frame in display mode 3. */
+extern std::atomic<bool> g_pauseMenuOverlay;
 
 /* Renderer selected by [video] renderer in nfs2se.toml. Empty means
  * "auto": desktop GL first, GLES2 as the fallback. */

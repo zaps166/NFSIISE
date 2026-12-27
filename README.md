@@ -83,9 +83,8 @@ case variants match, it shows an error and exits. `open_config.bat` in
 `Need For Speed II SE/` opens the Windows configuration file in Notepad.
 
 On Android, long-press the app icon and use the **Import game data** shortcut
-to select a ZIP file containing `fedata/`, `gamedata/` and `text.*`; **Toggle
-widescreen** switches between 4:3 and experimental widescreen (takes effect on
-the next launch).
+to select a ZIP file containing `fedata/` and `gamedata/`; the required `text.*`
+files are bundled in the APK.
 
 The Android back button acts as `Escape`. Configuration and saves are stored in
 the app's private storage.
@@ -116,7 +115,11 @@ There are no command-line or environment-variable configuration overrides.
 - Keyboard, mouse, game controller with force feedback, touch input and TCP network
   play. Serial/modem and IPX legacy paths were removed.
 - Language selection for the six original game languages.
-- Widescreen `display_mode = 3` is experimental.
+- In-game "display mode" option in Graphics Options switches between integer
+  scaling (640x480), bilinear scaling (640x480), 4:3 aspect fit and the default
+  any-aspect mode (3D fills the window with preserved proportions, menus stay
+  4:3 with the pause menu as a centered overlay, cockpit/HUD keep proportions
+  and HUD panel backgrounds stretch to the window edges).
 
 ## Function keys in-game
 

@@ -22,7 +22,7 @@ import java.util.zip.ZipInputStream;
 public class ImportActivity extends Activity {
     private static final int REQUEST_PICK_ZIP = 1;
     private static final String IMPORT_TEMP_DIR = ".import-tmp";
-    private static final String[] REQUIRED_TEXT_FILES = {
+    private static final String[] BUNDLED_TEXT_FILES = {
         "text.eng", "text.fre", "text.ger", "text.ita", "text.spa", "text.swe"
     };
 
@@ -164,6 +164,10 @@ public class ImportActivity extends Activity {
                     if (normalized.equals(IMPORT_TEMP_DIR) || normalized.startsWith(IMPORT_TEMP_DIR + "/")) {
                         throw new IOException(getString(R.string.import_invalid_zip));
                     }
+                    if (isBundledTextFile(normalized)) {
+                        zip.closeEntry();
+                        continue;
+                    }
 
                     final File destination = new File(staging, normalized);
                     final String destinationPath = destination.getCanonicalPath();
@@ -230,12 +234,15 @@ public class ImportActivity extends Activity {
         if (gamedata == null || !gamedata.isDirectory() || pc == null || !pc.isDirectory()) {
             throw new IOException(getString(R.string.import_missing_files));
         }
-        for (String name : REQUIRED_TEXT_FILES) {
-            final File file = findChildIgnoreCase(root, name);
-            if (file == null || !file.isFile()) {
-                throw new IOException(getString(R.string.import_missing_files));
+    }
+
+    private static boolean isBundledTextFile(String name) {
+        for (String textFile : BUNDLED_TEXT_FILES) {
+            if (textFile.equalsIgnoreCase(name)) {
+                return true;
             }
         }
+        return false;
     }
 
     private void replaceWithImportedData(File targetRoot, File staging) throws IOException {

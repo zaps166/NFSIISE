@@ -1,6 +1,7 @@
 #include "app/wrapper.hpp"
 
 #include "abi/handle.hpp"
+#include "app/config.hpp"
 #include "game/audio.hpp"
 #include "game/timer.hpp"
 #include "glide/glide.hpp"
@@ -69,9 +70,12 @@ constexpr int GAME_HEIGHT = 480;
 std::int32_t g_windowWidth = GAME_WIDTH;
 std::int32_t g_windowHeight = GAME_HEIGHT;
 std::int32_t g_vsync = 1;
-std::int32_t g_displayMode = 2;
+std::atomic<std::int32_t> g_displayMode{DISPLAY_MODE_WIDESCREEN};
 bool g_startFullscreen = true;
 bool g_windowResized = false;
+std::atomic<bool> g_fullAspectFrame{false};
+std::atomic<bool> g_presentedFullAspect{false};
+std::atomic<bool> g_pauseMenuOverlay{false};
 std::string g_rendererRequest;
 bool g_trackWindowFocus = false;
 std::atomic<bool> g_shuttingDown{false};
@@ -487,6 +491,21 @@ std::int32_t WrapperInit()
 void* WrapperCreateWindow(void* windowProc)
 {
     return nfs::app::createWindow(windowProc);
+}
+
+std::int32_t display_mode_set_wrap(std::int32_t mode)
+{
+    if (mode < nfs::app::DISPLAY_MODE_INTEGER_SCALING || mode > nfs::app::DISPLAY_MODE_WIDESCREEN)
+    {
+        mode = nfs::app::DISPLAY_MODE_WIDESCREEN;
+    }
+
+    if (nfs::app::g_displayMode.load(std::memory_order_relaxed) != mode)
+    {
+        nfs::app::g_displayMode.store(mode, std::memory_order_relaxed);
+        nfs::app::g_windowResized = true;
+    }
+    return 0;
 }
 
 }

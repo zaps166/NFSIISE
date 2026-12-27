@@ -2,6 +2,7 @@
 #include "abi/handle.hpp"
 #include "app/config.hpp"
 #include "game/audio.hpp"
+#include "game/cockpit.hpp"
 #include "game/texture.hpp"
 #include "game/widescreen.hpp"
 #include "glide/glide.hpp"
@@ -21,6 +22,7 @@
 #include <array>
 #include <atomic>
 #include <chrono>
+#include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
@@ -634,15 +636,115 @@ TEST(GlideTest, ShutdownWithoutBackendIsSafe)
     EXPECT_EQ(grGlideShutdown(), 0);
 }
 
-TEST(WidescreenTest, ProjectionScaleWidensHorizontalFovUpToNineteenToTen)
+TEST(WidescreenTest, ProjectionScaleSupportsAnyAspectRatio)
 {
     EXPECT_FLOAT_EQ(nfs::game::widescreenProjectionScale(640.0F, 480.0F), 1.0F);
     EXPECT_FLOAT_EQ(nfs::game::widescreenProjectionScale(800.0F, 600.0F), 1.0F);
     EXPECT_FLOAT_EQ(nfs::game::widescreenProjectionScale(1280.0F, 720.0F), 0.75F);
     EXPECT_FLOAT_EQ(nfs::game::widescreenProjectionScale(1920.0F, 1080.0F), 0.75F);
-    EXPECT_FLOAT_EQ(nfs::game::widescreenProjectionScale(1600.0F, 800.0F), 0.7017544F);
-    EXPECT_FLOAT_EQ(nfs::game::widescreenProjectionScale(2560.0F, 1080.0F), 0.7017544F);
-    EXPECT_FLOAT_EQ(nfs::game::widescreenEffectiveAspect(2560.0F, 1080.0F), 1.9F);
+    EXPECT_FLOAT_EQ(nfs::game::widescreenProjectionScale(1600.0F, 800.0F), 2.0F / 3.0F);
+    EXPECT_FLOAT_EQ(nfs::game::widescreenProjectionScale(2560.0F, 1080.0F), 0.5625F);
+    EXPECT_FLOAT_EQ(nfs::game::widescreenProjectionScale(3840.0F, 1080.0F), 0.375F);
+    EXPECT_FLOAT_EQ(nfs::game::widescreenProjectionScale(720.0F, 1280.0F), 1.0F);
+}
+
+TEST(WidescreenTest, VerticalProjectionScaleSupportsPortraitWindows)
+{
+    EXPECT_FLOAT_EQ(nfs::game::widescreenVerticalProjectionScale(640.0F, 480.0F), 1.0F);
+    EXPECT_FLOAT_EQ(nfs::game::widescreenVerticalProjectionScale(800.0F, 600.0F), 1.0F);
+    EXPECT_FLOAT_EQ(nfs::game::widescreenVerticalProjectionScale(1280.0F, 720.0F), 1.0F);
+    EXPECT_FLOAT_EQ(nfs::game::widescreenVerticalProjectionScale(3840.0F, 1080.0F), 1.0F);
+    EXPECT_FLOAT_EQ(nfs::game::widescreenVerticalProjectionScale(720.0F, 1280.0F), 0.421875F);
+    EXPECT_FLOAT_EQ(nfs::game::widescreenVerticalProjectionScale(1080.0F, 1920.0F), 0.421875F);
+    EXPECT_FLOAT_EQ(nfs::game::widescreenVerticalProjectionScale(480.0F, 640.0F), 0.5625F);
+    EXPECT_FLOAT_EQ(nfs::game::widescreenVerticalProjectionScale(0.0F, 0.0F), 1.0F);
+}
+
+TEST(CockpitLayoutTest, SolidQuadKeepsFourByThreeCoordinates)
+{
+    const std::array<float, 8> source{0.0F, 0.0F, 640.0F, 0.0F, 640.0F, 10.0F, 0.0F, 10.0F};
+    std::array<float, 48> dest{};
+
+    ASSERT_EQ(nfs::game::mapCockpitSolidQuad(1.0F, source, dest), 2);
+    EXPECT_FLOAT_EQ(dest[0], 0.0F);
+    EXPECT_FLOAT_EQ(dest[1], 0.0F);
+    EXPECT_FLOAT_EQ(dest[2], 640.0F);
+    EXPECT_FLOAT_EQ(dest[3], 0.0F);
+    EXPECT_FLOAT_EQ(dest[4], 640.0F);
+    EXPECT_FLOAT_EQ(dest[5], 10.0F);
+    EXPECT_FLOAT_EQ(dest[6], 0.0F);
+    EXPECT_FLOAT_EQ(dest[7], 0.0F);
+    EXPECT_FLOAT_EQ(dest[8], 640.0F);
+    EXPECT_FLOAT_EQ(dest[9], 10.0F);
+    EXPECT_FLOAT_EQ(dest[10], 0.0F);
+    EXPECT_FLOAT_EQ(dest[11], 10.0F);
+}
+
+TEST(CockpitLayoutTest, SolidQuadSplitsAtWidePanelBoundaries)
+{
+    constexpr float ASPECT = 4.0F / 3.0F;
+    const std::array<float, 8> source{0.0F, 0.0F, 640.0F, 0.0F, 640.0F, 10.0F, 0.0F, 10.0F};
+    std::array<float, 48> dest{};
+
+    const std::size_t triangles = nfs::game::mapCockpitSolidQuad(ASPECT, source, dest);
+    ASSERT_EQ(triangles, 6);
+    bool sawLeft = false;
+    bool sawLeftBoundary = false;
+    bool sawRightBoundary = false;
+    bool sawRight = false;
+    for (std::size_t index = 0; index < triangles * 3; ++index)
+    {
+        const float x = dest[index * 2];
+        const float y = dest[index * 2 + 1];
+        EXPECT_TRUE(y == 0.0F || y == 10.0F);
+        if (x == 0.0F)
+        {
+            sawLeft = true;
+        }
+        else if (std::fabs(x - 152.0F) < 0.001F)
+        {
+            sawLeftBoundary = true;
+        }
+        else if (std::fabs(x - 491.0F) < 0.001F)
+        {
+            sawRightBoundary = true;
+        }
+        else if (x == 640.0F)
+        {
+            sawRight = true;
+        }
+        else
+        {
+            ADD_FAILURE() << "unexpected x coordinate " << x;
+        }
+    }
+    EXPECT_TRUE(sawLeft);
+    EXPECT_TRUE(sawLeftBoundary);
+    EXPECT_TRUE(sawRightBoundary);
+    EXPECT_TRUE(sawRight);
+}
+
+TEST(CockpitLayoutTest, SolidQuadMapsCentralAndPortraitAreas)
+{
+    std::array<float, 48> dest{};
+
+    const std::array<float, 8> central{200.0F, 100.0F, 400.0F, 100.0F, 400.0F, 200.0F, 200.0F, 200.0F};
+    ASSERT_EQ(nfs::game::mapCockpitSolidQuad(4.0F / 3.0F, central, dest), 2);
+    EXPECT_FLOAT_EQ(dest[0], 230.0F);
+    EXPECT_FLOAT_EQ(dest[1], 100.0F);
+    EXPECT_FLOAT_EQ(dest[2], 380.0F);
+    EXPECT_FLOAT_EQ(dest[3], 100.0F);
+    EXPECT_FLOAT_EQ(dest[4], 380.0F);
+    EXPECT_FLOAT_EQ(dest[5], 200.0F);
+
+    const std::array<float, 8> portrait{0.0F, 0.0F, 640.0F, 0.0F, 640.0F, 10.0F, 0.0F, 10.0F};
+    ASSERT_EQ(nfs::game::mapCockpitSolidQuad(0.5F, portrait, dest), 2);
+    EXPECT_FLOAT_EQ(dest[0], 0.0F);
+    EXPECT_FLOAT_EQ(dest[1], 240.0F);
+    EXPECT_FLOAT_EQ(dest[2], 640.0F);
+    EXPECT_FLOAT_EQ(dest[3], 240.0F);
+    EXPECT_FLOAT_EQ(dest[4], 640.0F);
+    EXPECT_FLOAT_EQ(dest[5], 245.0F);
 }
 
 TEST(GlideTest, TextureMemoryUsesExplicitDimensions)
@@ -1679,7 +1781,6 @@ TEST(ConfigTest, Defaults)
     EXPECT_EQ(config.renderer, "auto");
     EXPECT_TRUE(config.startFullscreen);
     EXPECT_TRUE(config.vsync);
-    EXPECT_EQ(config.displayMode, nfs::app::DISPLAY_MODE_ASPECT_4_3);
     EXPECT_FALSE(config.trackWindowFocus);
     EXPECT_EQ(config.network.port, 1030);
     EXPECT_EQ(config.joystick.axes[0][0], 0);
@@ -1691,7 +1792,7 @@ TEST(ConfigTest, PartialFileKeepsTemplateDefaults)
 {
     constexpr std::string_view text = R"(
 [video]
-display_mode = 0
+vsync = false
 )";
 
     std::vector<std::string> warnings;
@@ -1700,8 +1801,7 @@ display_mode = 0
     EXPECT_TRUE(warnings.empty());
     EXPECT_EQ(config.renderer, "auto");
     EXPECT_TRUE(config.startFullscreen);
-    EXPECT_TRUE(config.vsync);
-    EXPECT_EQ(config.displayMode, nfs::app::DISPLAY_MODE_INTEGER_SCALING);
+    EXPECT_FALSE(config.vsync);
     EXPECT_FALSE(config.trackWindowFocus);
     EXPECT_EQ(config.network.port, 1030);
     EXPECT_EQ(config.joystick.axes[0][5], 5);
@@ -1711,18 +1811,21 @@ display_mode = 0
     EXPECT_FALSE(config.joystick.applyDeadzone);
 }
 
-TEST(ConfigTest, BilinearDisplayModeParses)
+TEST(ConfigTest, LegacyDisplayModeKeyIsIgnored)
 {
     constexpr std::string_view text = R"(
 [video]
-display_mode = 1
+renderer = "gles2"
+display_mode = 3
 )";
 
     std::vector<std::string> warnings;
     const nfs::app::Config config = nfs::app::parseConfig(text, warnings);
 
-    EXPECT_TRUE(warnings.empty());
-    EXPECT_EQ(config.displayMode, nfs::app::DISPLAY_MODE_BILINEAR_640X480);
+    EXPECT_FALSE(warnings.empty());
+    EXPECT_EQ(config.renderer, "gles2");
+    const std::string serialized = nfs::app::serializeConfig(config);
+    EXPECT_EQ(serialized.find("display_mode"), std::string::npos);
 }
 
 TEST(ConfigTest, Overrides)
@@ -1734,7 +1837,6 @@ language = "german"
 renderer = "gles2"
 start_fullscreen = false
 vsync = false
-display_mode = 3
 
 [input]
 track_window_focus = true
@@ -1760,7 +1862,6 @@ port = 4000
     EXPECT_EQ(config.renderer, "gles2");
     EXPECT_FALSE(config.startFullscreen);
     EXPECT_FALSE(config.vsync);
-    EXPECT_EQ(config.displayMode, nfs::app::DISPLAY_MODE_WIDESCREEN);
     EXPECT_TRUE(config.trackWindowFocus);
     EXPECT_TRUE(config.joystick.applyDeadzone);
     EXPECT_TRUE(config.joystick.disableAxesInMenu);
@@ -1781,7 +1882,6 @@ language = "klingon"
 renderer = "vulkan"
 start_fullscreen = "yes"
 vsync = "yes"
-display_mode = 7
 unknown_video_key = 1
 
 [input.joystick.0]
@@ -1801,7 +1901,6 @@ port = 70000
     EXPECT_EQ(config.renderer, "auto");
     EXPECT_TRUE(config.startFullscreen);
     EXPECT_TRUE(config.vsync);
-    EXPECT_EQ(config.displayMode, nfs::app::DISPLAY_MODE_ASPECT_4_3);
     EXPECT_EQ(config.joystick.axes[0][0], 0);
     EXPECT_EQ(config.joystick.axes[0][1], 1);
     EXPECT_EQ(config.joystick.escapeButton[0], -1);
@@ -1821,7 +1920,6 @@ TEST(ConfigTest, SerializedDefaultsRoundTrip)
     EXPECT_EQ(config.renderer, defaults.renderer);
     EXPECT_EQ(config.startFullscreen, defaults.startFullscreen);
     EXPECT_EQ(config.vsync, defaults.vsync);
-    EXPECT_EQ(config.displayMode, defaults.displayMode);
     EXPECT_EQ(config.trackWindowFocus, defaults.trackWindowFocus);
     EXPECT_TRUE(config.joystick.axes == defaults.joystick.axes);
     EXPECT_TRUE(config.joystick.dpadButtons == defaults.joystick.dpadButtons);
@@ -1889,88 +1987,6 @@ TEST(ConfigTest, LoadConfigLeavesCompleteSchemaUntouched)
     std::ifstream file(path, std::ios::binary);
     const std::string actual(std::istreambuf_iterator<char>{file}, std::istreambuf_iterator<char>{});
     EXPECT_EQ(actual, text);
-
-    std::error_code error;
-    std::filesystem::remove(path, error);
-}
-
-TEST(ConfigTest, ToggleWidescreenPersistsDisplayMode)
-{
-    const std::filesystem::path path = nfs::app::configPath();
-    std::filesystem::create_directories(path.parent_path());
-
-    nfs::app::Config original{};
-    original.vsync = false;
-    original.network.port = 4000;
-    original.joystick.axes[0][5] = 9;
-    {
-        std::ofstream file(path, std::ios::binary | std::ios::trunc);
-        file << nfs::app::serializeConfig(original);
-    }
-
-    EXPECT_EQ(nfs::app::toggleWidescreenDisplayMode(), nfs::app::DISPLAY_MODE_WIDESCREEN);
-
-    {
-        std::ifstream file(path, std::ios::binary);
-        const std::string text(std::istreambuf_iterator<char>{file}, std::istreambuf_iterator<char>{});
-        std::vector<std::string> warnings;
-        const nfs::app::Config saved = nfs::app::parseConfig(text, warnings);
-        EXPECT_TRUE(warnings.empty());
-        EXPECT_EQ(saved.displayMode, nfs::app::DISPLAY_MODE_WIDESCREEN);
-        EXPECT_EQ(saved.vsync, original.vsync);
-        EXPECT_EQ(saved.network.port, original.network.port);
-        EXPECT_EQ(saved.joystick.axes[0][5], original.joystick.axes[0][5]);
-    }
-
-    EXPECT_EQ(nfs::app::toggleWidescreenDisplayMode(), nfs::app::DISPLAY_MODE_ASPECT_4_3);
-
-    {
-        std::ifstream file(path, std::ios::binary);
-        const std::string text(std::istreambuf_iterator<char>{file}, std::istreambuf_iterator<char>{});
-        std::vector<std::string> warnings;
-        const nfs::app::Config saved = nfs::app::parseConfig(text, warnings);
-        EXPECT_TRUE(warnings.empty());
-        EXPECT_EQ(saved.displayMode, nfs::app::DISPLAY_MODE_ASPECT_4_3);
-    }
-
-    std::error_code error;
-    std::filesystem::remove(path, error);
-}
-
-TEST(ConfigTest, ToggleWidescreenCreatesConfigWhenMissing)
-{
-    const std::filesystem::path path = nfs::app::configPath();
-    std::error_code error;
-    std::filesystem::remove(path, error);
-
-    EXPECT_EQ(nfs::app::toggleWidescreenDisplayMode(), nfs::app::DISPLAY_MODE_WIDESCREEN);
-    ASSERT_TRUE(std::filesystem::is_regular_file(path, error));
-
-    std::ifstream file(path, std::ios::binary);
-    const std::string text(std::istreambuf_iterator<char>{file}, std::istreambuf_iterator<char>{});
-    std::vector<std::string> warnings;
-    const nfs::app::Config saved = nfs::app::parseConfig(text, warnings);
-    EXPECT_TRUE(warnings.empty());
-    EXPECT_EQ(saved.displayMode, nfs::app::DISPLAY_MODE_WIDESCREEN);
-
-    std::filesystem::remove(path, error);
-}
-
-TEST(ConfigTest, ToggleWidescreenKeepsInvalidConfig)
-{
-    const std::filesystem::path path = nfs::app::configPath();
-    std::filesystem::create_directories(path.parent_path());
-    constexpr std::string_view INVALID = "[video\nrenderer =";
-    {
-        std::ofstream file(path, std::ios::binary | std::ios::trunc);
-        file << INVALID;
-    }
-
-    EXPECT_EQ(nfs::app::toggleWidescreenDisplayMode(), -1);
-
-    std::ifstream file(path, std::ios::binary);
-    const std::string text(std::istreambuf_iterator<char>{file}, std::istreambuf_iterator<char>{});
-    EXPECT_EQ(text, std::string(INVALID));
 
     std::error_code error;
     std::filesystem::remove(path, error);
@@ -2078,9 +2094,9 @@ TEST(DisplayRectTest, DisplayModeSelectsPresentationRect)
     EXPECT_EQ(rect.height, 720);
 
     rect = nfs::glide::displayRectForMode(2560, 1080, nfs::app::DISPLAY_MODE_WIDESCREEN);
-    EXPECT_EQ(rect.x, 254);
+    EXPECT_EQ(rect.x, 0);
     EXPECT_EQ(rect.y, 0);
-    EXPECT_EQ(rect.width, 2052);
+    EXPECT_EQ(rect.width, 2560);
     EXPECT_EQ(rect.height, 1080);
 
     rect = nfs::glide::displayRectForMode(1280, 960, nfs::app::DISPLAY_MODE_WIDESCREEN);
@@ -2088,6 +2104,18 @@ TEST(DisplayRectTest, DisplayModeSelectsPresentationRect)
     EXPECT_EQ(rect.y, 0);
     EXPECT_EQ(rect.width, 1280);
     EXPECT_EQ(rect.height, 960);
+
+    rect = nfs::glide::displayRectForMode(1080, 1920, nfs::app::DISPLAY_MODE_WIDESCREEN);
+    EXPECT_EQ(rect.x, 0);
+    EXPECT_EQ(rect.y, 0);
+    EXPECT_EQ(rect.width, 1080);
+    EXPECT_EQ(rect.height, 1920);
+
+    rect = nfs::glide::displayRectForMode(3840, 1080, nfs::app::DISPLAY_MODE_WIDESCREEN);
+    EXPECT_EQ(rect.x, 0);
+    EXPECT_EQ(rect.y, 0);
+    EXPECT_EQ(rect.width, 3840);
+    EXPECT_EQ(rect.height, 1080);
 }
 
 TEST(DisplayMappingTest, MapsWindowCoordinatesThroughLetterbox)
@@ -2095,7 +2123,7 @@ TEST(DisplayMappingTest, MapsWindowCoordinatesThroughLetterbox)
     using namespace nfs::win32::dinput_detail;
 
     const WindowDisplayMapping mapping = windowDisplayMapping(
-        1000, 800, 1000, 800, nfs::app::DISPLAY_MODE_ASPECT_4_3);
+        1000, 800, 1000, 800, nfs::app::DISPLAY_MODE_ASPECT_4_3, false);
     EXPECT_FLOAT_EQ(mapping.left, 0.0F);
     EXPECT_FLOAT_EQ(mapping.top, 25.0F);
     EXPECT_FLOAT_EQ(mapping.width, 1000.0F);
@@ -2108,12 +2136,59 @@ TEST(DisplayMappingTest, MapsWindowCoordinatesThroughLetterbox)
     EXPECT_FLOAT_EQ(normalizedDeltaToGameY(mapping, 0.1F), 51.2F);
 }
 
+TEST(DisplayMappingTest, MapsAnyAspectMenuAndRaceFrames)
+{
+    using namespace nfs::win32::dinput_detail;
+
+    const WindowDisplayMapping menu = windowDisplayMapping(
+        1280, 720, 1280, 720, nfs::app::DISPLAY_MODE_WIDESCREEN, false);
+    EXPECT_FLOAT_EQ(menu.left, 160.0F);
+    EXPECT_FLOAT_EQ(menu.top, 0.0F);
+    EXPECT_FLOAT_EQ(menu.width, 960.0F);
+    EXPECT_FLOAT_EQ(menu.height, 720.0F);
+    EXPECT_FLOAT_EQ(windowToGameX(menu, 640.0F), 320.0F);
+    EXPECT_FLOAT_EQ(windowToGameY(menu, 360.0F), 240.0F);
+    EXPECT_FLOAT_EQ(gameToWindowX(menu, 0.0F), 160.0F);
+    EXPECT_FLOAT_EQ(gameToWindowX(menu, 640.0F), 1120.0F);
+    EXPECT_FLOAT_EQ(normalizedDeltaToGameX(menu, 0.1F), 0.1F * 1280.0F * 640.0F / 960.0F);
+
+    const WindowDisplayMapping race = windowDisplayMapping(
+        1280, 720, 1280, 720, nfs::app::DISPLAY_MODE_WIDESCREEN, true);
+    EXPECT_FLOAT_EQ(race.left, 0.0F);
+    EXPECT_FLOAT_EQ(race.top, 0.0F);
+    EXPECT_FLOAT_EQ(race.width, 1280.0F);
+    EXPECT_FLOAT_EQ(race.height, 720.0F);
+    EXPECT_FLOAT_EQ(windowToGameX(race, 640.0F), 320.0F);
+    EXPECT_FLOAT_EQ(windowToGameY(race, 360.0F), 240.0F);
+    EXPECT_FLOAT_EQ(normalizedDeltaToGameX(race, 0.1F), 64.0F);
+    EXPECT_FLOAT_EQ(normalizedDeltaToGameY(race, 0.1F), 48.0F);
+
+    const WindowDisplayMapping portraitMenu = windowDisplayMapping(
+        1080, 1920, 1080, 1920, nfs::app::DISPLAY_MODE_WIDESCREEN, false);
+    EXPECT_FLOAT_EQ(portraitMenu.left, 0.0F);
+    EXPECT_FLOAT_EQ(portraitMenu.top, 555.0F);
+    EXPECT_FLOAT_EQ(portraitMenu.width, 1080.0F);
+    EXPECT_FLOAT_EQ(portraitMenu.height, 810.0F);
+    EXPECT_FLOAT_EQ(windowToGameX(portraitMenu, 540.0F), 320.0F);
+    EXPECT_FLOAT_EQ(windowToGameY(portraitMenu, 555.0F), 0.0F);
+    EXPECT_FLOAT_EQ(windowToGameY(portraitMenu, 1365.0F), 480.0F);
+
+    const WindowDisplayMapping portraitRace = windowDisplayMapping(
+        1080, 1920, 1080, 1920, nfs::app::DISPLAY_MODE_WIDESCREEN, true);
+    EXPECT_FLOAT_EQ(portraitRace.left, 0.0F);
+    EXPECT_FLOAT_EQ(portraitRace.top, 0.0F);
+    EXPECT_FLOAT_EQ(portraitRace.width, 1080.0F);
+    EXPECT_FLOAT_EQ(portraitRace.height, 1920.0F);
+    EXPECT_FLOAT_EQ(windowToGameX(portraitRace, 540.0F), 320.0F);
+    EXPECT_FLOAT_EQ(windowToGameY(portraitRace, 960.0F), 240.0F);
+}
+
 TEST(DisplayMappingTest, ConvertsHiDpiPixelsToWindowCoordinates)
 {
     using namespace nfs::win32::dinput_detail;
 
     const WindowDisplayMapping mapping = windowDisplayMapping(
-        800, 600, 1200, 900, nfs::app::DISPLAY_MODE_INTEGER_SCALING);
+        800, 600, 1200, 900, nfs::app::DISPLAY_MODE_INTEGER_SCALING, false);
     EXPECT_FLOAT_EQ(mapping.left, 560.0F / 3.0F);
     EXPECT_FLOAT_EQ(mapping.top, 140.0F);
     EXPECT_FLOAT_EQ(mapping.width, 1280.0F / 3.0F);

@@ -2,14 +2,13 @@
 
 namespace nfs::game {
 
-constexpr float WIDESCREEN_MAX_ASPECT = 1.9F;
-
-/* Aspect used for the experimental widescreen mode, clamped to 1.9:1. */
-float widescreenEffectiveAspect(float windowWidth, float windowHeight);
-
-/* Horizontal projection factor that keeps square pixels when a game frame
- * rendered in a 4:3 logical space is stretched to the effective widescreen
- * aspect. */
+/* Horizontal projection factor that keeps square pixels when a 4:3 logical
+ * frame is mapped to the window aspect. It is 1 for 4:3 and portrait windows
+ * and shrinks as the window gets wider. */
 float widescreenProjectionScale(float windowWidth, float windowHeight);
+
+/* Vertical projection factor that keeps square pixels for portrait windows.
+ * It is 1 for 4:3 and wider windows and shrinks as the window gets narrower. */
+float widescreenVerticalProjectionScale(float windowWidth, float windowHeight);
 
 }

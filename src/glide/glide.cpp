@@ -1,7 +1,10 @@
 #include "glide/glide.hpp"
 
+#include "game/hud.hpp"
+
 #include "abi/guest.hpp"
 #include "app/config.hpp"
+#include "app/wrapper.hpp"
 #include "win32/user32.hpp"
 
 #include <algorithm>
@@ -131,12 +134,13 @@ DisplayRect displayRectForMode(std::int32_t windowWidth, std::int32_t windowHeig
         return fitDisplayRect(windowWidth, windowHeight, true);
     }
 
-    if (displayMode == nfs::app::DISPLAY_MODE_WIDESCREEN &&
-        windowWidth > 0 && windowHeight > 0 && windowWidth * 3 > windowHeight * 4)
+    if (displayMode == nfs::app::DISPLAY_MODE_WIDESCREEN)
     {
-        const std::int32_t maxWidth = windowHeight * 19 / 10;
-        const std::int32_t displayWidth = std::min(windowWidth, maxWidth);
-        return DisplayRect{(windowWidth - displayWidth) / 2, 0, displayWidth, windowHeight};
+        if (windowWidth <= 0 || windowHeight <= 0)
+        {
+            return DisplayRect{};
+        }
+        return DisplayRect{0, 0, windowWidth, windowHeight};
     }
 
     return fitDisplayRect(windowWidth, windowHeight, false);
@@ -341,6 +345,15 @@ bool Device::winOpen()
     return true;
 }
 
+void Device::syncWindowSize()
+{
+    const std::lock_guard lock(deviceMutex());
+    if (m_backend && !m_contextSuspended.load(std::memory_order_acquire))
+    {
+        m_backend->syncWindowSize();
+    }
+}
+
 void Device::flush()
 {
     if (m_batchVertices == 0 || !m_backend)
@@ -396,6 +409,7 @@ void Device::clipWindow(std::int32_t minX, std::int32_t minY, std::int32_t maxX,
 {
     const std::lock_guard lock(deviceMutex());
     flush();
+    nfs::game::hudLayoutTransformClip(minX, minY, maxX, maxY);
     setClipState(minX, minY, maxX, maxY);
 }
 
@@ -407,6 +421,12 @@ void Device::bufferClear(std::uint32_t color, std::uint8_t alpha, std::uint16_t 
     {
         m_backend->clear(color, alpha, depth);
     }
+}
+
+void Device::flushBatch()
+{
+    const std::lock_guard lock(deviceMutex());
+    flush();
 }
 
 void Device::bufferSwap()
@@ -451,6 +471,7 @@ void Device::drawTriangle(const GrVertex& first, const GrVertex& second, const G
         BatchVertex& output = batch[count++];
         output.x = vertex->x - VERTEX_SNAP;
         output.y = vertex->y - VERTEX_SNAP;
+        nfs::game::hudLayoutTransformVertex(output.x, output.y);
         output.z = vertex->oow;
         output.s = vertex->tmuvtx[0].sow / 256.0F;
         output.t = vertex->tmuvtx[0].tow / 256.0F;
@@ -486,6 +507,7 @@ void Device::drawLine(const GrVertex& first, const GrVertex& second)
         BatchVertex& output = batch[count++];
         output.x = vertex->x - VERTEX_SNAP;
         output.y = vertex->y - VERTEX_SNAP;
+        nfs::game::hudLayoutTransformVertex(output.x, output.y);
         output.z = vertex->oow;
         output.s = 0.0F;
         output.t = 0.0F;
@@ -809,7 +831,7 @@ void Device::destroyOverlayTexture(std::uint32_t texture)
     m_backend->destroyOverlayTexture(texture);
 }
 
-void Device::drawOverlay(std::uint32_t texture, const OverlayVertex* vertices, std::size_t count, std::int32_t mirrorTarget)
+void Device::drawOverlay(std::uint32_t texture, std::uint32_t maskTexture, const OverlayVertex* vertices, std::size_t count, std::int32_t mirrorTarget)
 {
     const std::lock_guard lock(deviceMutex());
     if (!m_backend || m_contextSuspended.load(std::memory_order_acquire) || vertices == nullptr || count == 0)
@@ -817,7 +839,17 @@ void Device::drawOverlay(std::uint32_t texture, const OverlayVertex* vertices, s
         return;
     }
     flush();
-    m_backend->drawOverlay(texture, vertices, count, mirrorTarget);
+    m_backend->drawOverlay(texture, maskTexture, vertices, count, mirrorTarget);
+}
+
+float Device::overlayAspectFactor() const
+{
+    const std::lock_guard lock(deviceMutex());
+    if (!m_backend)
+    {
+        return 1.0F;
+    }
+    return m_backend->overlayAspectFactor();
 }
 
 void Device::setMirrorTarget(std::int32_t index)
@@ -1003,6 +1035,11 @@ std::int32_t grGlideShutdown()
 std::int32_t grRenderBuffer(std::int32_t arg0)
 {
     (void)arg0;
+    if (nfs::app::g_windowResized)
+    {
+        nfs::app::g_windowResized = false;
+        nfs::glide::device().syncWindowSize();
+    }
     return 0;
 }
 

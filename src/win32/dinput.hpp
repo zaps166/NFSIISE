@@ -55,7 +55,8 @@ WindowDisplayMapping windowDisplayMapping(
     int windowHeight,
     int pixelWidth,
     int pixelHeight,
-    int displayMode);
+    int displayMode,
+    bool fullAspectFrame);
 
 float windowToGameX(const WindowDisplayMapping& mapping, float windowX);
 float windowToGameY(const WindowDisplayMapping& mapping, float windowY);

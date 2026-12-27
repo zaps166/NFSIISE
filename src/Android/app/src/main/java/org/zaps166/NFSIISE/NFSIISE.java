@@ -1,16 +1,20 @@
 package org.zaps166.NFSIISE;
 
-import android.app.AlertDialog;
-import android.content.DialogInterface;
-import android.content.Intent;
 import android.os.Bundle;
-import android.widget.Toast;
+import android.util.Log;
 
 import org.libsdl.app.SDLActivity;
 
+import java.io.File;
+import java.io.FileOutputStream;
+import java.io.IOException;
+import java.io.InputStream;
+import java.io.OutputStream;
+
 public class NFSIISE extends SDLActivity {
-    public static final String ACTION_TOGGLE_WIDESCREEN = "org.zaps166.NFSIISE.action.TOGGLE_WIDESCREEN";
-    private static final int DISPLAY_MODE_WIDESCREEN = 3;
+    private static final String[] BUNDLED_TEXT_FILES = {
+        "text.eng", "text.fre", "text.ger", "text.ita", "text.spa", "text.swe"
+    };
 
     private static volatile boolean sGameRunning = false;
 
@@ -18,34 +22,12 @@ public class NFSIISE extends SDLActivity {
         return sGameRunning;
     }
 
-    private static native int nativeToggleWidescreen();
-
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
         if (!mBrokenLibraries) {
+            installBundledTranslations();
             sGameRunning = true;
-        }
-        handleStartupIntent(getIntent());
-    }
-
-    @Override
-    protected void onNewIntent(Intent intent) {
-        super.onNewIntent(intent);
-        if (intent != null) {
-            setIntent(intent);
-        }
-        if (consumeToggleIntent(intent)) {
-            new AlertDialog.Builder(this)
-                .setTitle(R.string.widescreen_title)
-                .setMessage(R.string.widescreen_close_game)
-                .setCancelable(false)
-                .setPositiveButton(android.R.string.ok, new DialogInterface.OnClickListener() {
-                    @Override
-                    public void onClick(DialogInterface dialog, int which) {
-                    }
-                })
-                .show();
         }
     }
 
@@ -55,25 +37,24 @@ public class NFSIISE extends SDLActivity {
         super.onDestroy();
     }
 
-    private void handleStartupIntent(Intent intent) {
-        if (!consumeToggleIntent(intent) || mBrokenLibraries) {
+    private void installBundledTranslations() {
+        final File targetRoot = getExternalFilesDir(null);
+        if (targetRoot == null || (!targetRoot.isDirectory() && !targetRoot.mkdirs())) {
+            Log.w("NFSIISE", "Cannot access the game data directory for bundled translations.");
             return;
         }
-        final int mode = nativeToggleWidescreen();
-        if (mode < 0) {
-            Toast.makeText(this, R.string.widescreen_failed, Toast.LENGTH_SHORT).show();
-        } else if (mode == DISPLAY_MODE_WIDESCREEN) {
-            Toast.makeText(this, R.string.widescreen_on, Toast.LENGTH_SHORT).show();
-        } else {
-            Toast.makeText(this, R.string.widescreen_off, Toast.LENGTH_SHORT).show();
+        final byte[] buffer = new byte[16 * 1024];
+        for (String name : BUNDLED_TEXT_FILES) {
+            final File destination = new File(targetRoot, name);
+            try (InputStream input = getAssets().open(name);
+                 OutputStream output = new FileOutputStream(destination)) {
+                int count;
+                while ((count = input.read(buffer)) != -1) {
+                    output.write(buffer, 0, count);
+                }
+            } catch (IOException exception) {
+                Log.w("NFSIISE", "Cannot install bundled translation " + name, exception);
+            }
         }
-    }
-
-    private static boolean consumeToggleIntent(Intent intent) {
-        if (intent == null || !ACTION_TOGGLE_WIDESCREEN.equals(intent.getAction())) {
-            return false;
-        }
-        intent.setAction(null);
-        return true;
     }
 }

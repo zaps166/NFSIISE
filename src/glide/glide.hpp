@@ -62,7 +62,9 @@ struct OverlayVertex
 DisplayRect fitDisplayRect(std::int32_t windowWidth, std::int32_t windowHeight, bool integerScaling);
 
 /* Computes the presented 640x480 game rect in window pixels for the given
- * [video] display_mode value. */
+ * Graphics Options display mode. Mode 3 fills the whole window; its render
+ * target keeps the window aspect and centers 4:3 menu content inside that
+ * target. */
 DisplayRect displayRectForMode(std::int32_t windowWidth, std::int32_t windowHeight, std::int32_t displayMode);
 
 /* Everything the Glide frontend needs from a rendering backend. Only state
@@ -76,8 +78,9 @@ public:
     virtual void shutdown() = 0;
 
     /* Matches the window drawable size and rebuilds the render target when its
-     * height changes. Modes 0/1 keep a fixed 480-line target; modes 2/3 follow
-     * the window's shorter edge. Returns true when the target was recreated. */
+     * size changes. Modes 0/1 keep a fixed 480-line 4:3 target; mode 2 follows
+     * the window's shorter edge at 4:3; mode 3 matches the full window aspect.
+     * Returns true when the target was recreated. */
     virtual bool syncWindowSize() = 0;
 
     virtual void setClip(std::int32_t minX, std::int32_t minY, std::int32_t maxX, std::int32_t maxY) = 0;
@@ -102,7 +105,10 @@ public:
 
     virtual std::uint32_t createOverlayTexture(std::uint32_t width, std::uint32_t height, const std::uint8_t* rgba) = 0;
     virtual void destroyOverlayTexture(std::uint32_t texture) = 0;
-    virtual void drawOverlay(std::uint32_t texture, const OverlayVertex* vertices, std::size_t count, std::int32_t mirrorTarget) = 0;
+    virtual void drawOverlay(std::uint32_t texture, std::uint32_t maskTexture, const OverlayVertex* vertices, std::size_t count, std::int32_t mirrorTarget) = 0;
+    /* Horizontal aspect factor of the overlay content rect relative to 4:3:
+     * ratioX / ratioY (1 in 4:3 modes, >1 on wide mode 3, <1 on tall). */
+    virtual float overlayAspectFactor() const = 0;
 
     /* Routes the following Glide scene draws to an auxiliary target so the
      * cockpit overlay can sample the mirror image through the mirror frame
@@ -135,6 +141,8 @@ public:
     void recreateBackend();
 
     bool winOpen();
+    /* Recreates the render target when the window size or display mode changed. */
+    void syncWindowSize();
 
     /* Android pauses GL work while the activity is in the background and
      * restores cached backend state when the context becomes current again. */
@@ -146,6 +154,7 @@ public:
     void clipWindow(std::int32_t minX, std::int32_t minY, std::int32_t maxX, std::int32_t maxY);
     void bufferClear(std::uint32_t color, std::uint8_t alpha, std::uint16_t depth);
     void bufferSwap();
+    void flushBatch();
     void depthMask(bool mask);
     void drawLine(const GrVertex& first, const GrVertex& second);
     void drawTriangle(const GrVertex& first, const GrVertex& second, const GrVertex& third);
@@ -160,7 +169,8 @@ public:
     std::uint32_t overlayTextureGeneration() const;
     std::uint32_t createOverlayTexture(std::uint32_t width, std::uint32_t height, const std::uint8_t* rgba);
     void destroyOverlayTexture(std::uint32_t texture);
-    void drawOverlay(std::uint32_t texture, const OverlayVertex* vertices, std::size_t count, std::int32_t mirrorTarget);
+    void drawOverlay(std::uint32_t texture, std::uint32_t maskTexture, const OverlayVertex* vertices, std::size_t count, std::int32_t mirrorTarget);
+    float overlayAspectFactor() const;
     void setMirrorTarget(std::int32_t index);
 
 private:

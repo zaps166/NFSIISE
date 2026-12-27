@@ -39,6 +39,7 @@ struct Shape
     std::int32_t y = 0;
     std::vector<std::uint8_t> indices;
     std::uint32_t texture = 0;
+    std::uint32_t mirrorMaskTexture = 0;
     std::uint32_t textureGeneration = 0;
     std::int32_t interiorKey = -1;
     std::int32_t interiorX = 0;
@@ -1310,7 +1311,12 @@ void destroyAssetTextures(Asset& asset)
         {
             nfs::glide::device().destroyOverlayTexture(shape.texture);
         }
+        if (shape.mirrorMaskTexture != 0 && shape.textureGeneration == generation)
+        {
+            nfs::glide::device().destroyOverlayTexture(shape.mirrorMaskTexture);
+        }
         shape.texture = 0;
+        shape.mirrorMaskTexture = 0;
         shape.textureGeneration = 0;
     }
 }
@@ -1321,6 +1327,7 @@ bool ensureTexture(Asset& asset, Shape& shape)
     if (shape.texture != 0 && shape.textureGeneration != generation)
     {
         shape.texture = 0;
+        shape.mirrorMaskTexture = 0;
         shape.textureGeneration = 0;
     }
     if (shape.texture != 0)
@@ -1336,22 +1343,20 @@ bool ensureTexture(Asset& asset, Shape& shape)
     const bool mirrorFrame = shape.interiorKey >= 0;
     const Palette& palette = shape.useExtraPalette ? asset.extraPalette : asset.palette;
     /* Frame pixels in every shipped mirr/mir1 asset use opaque palette
-     * entries, so palette alpha 0 cannot collide with the mirror-interior
-     * alpha sentinel. */
+     * entries. The separate mask texture marks the mirror interior so
+     * bilinear filtering cannot blend a sentinel alpha into transparent
+     * seams at the frame boundary. */
     for (std::size_t index = 0; index < pixelCount; ++index)
     {
         const std::uint8_t pixel = shape.indices[index];
         std::uint8_t alpha = 255;
         if (pixel == TRANSPARENT_INDEX)
         {
-            /* Mirror frames use a middle alpha value as a sentinel so the
-             * overlay shader can tell outside pixels apart from the mirror
-             * interior, which samples the live mirror render target. */
-            alpha = mirrorFrame ? 128 : 0;
+            alpha = 0;
         }
         else if (mirrorFrame && pixel == static_cast<std::uint8_t>(shape.interiorKey))
         {
-            alpha = 0;
+            alpha = 255;
         }
         else if (palette.alpha[pixel] == 0)
         {
@@ -1363,6 +1368,31 @@ bool ensureTexture(Asset& asset, Shape& shape)
         rgba[index * 4 + 3] = alpha;
     }
     shape.texture = nfs::glide::device().createOverlayTexture(shape.width, shape.height, rgba.data());
+    if (shape.texture == 0)
+    {
+        return false;
+    }
+    if (mirrorFrame)
+    {
+        std::vector<std::uint8_t> mask(pixelCount * 4, 0);
+        for (std::size_t index = 0; index < pixelCount; ++index)
+        {
+            if (shape.indices[index] == static_cast<std::uint8_t>(shape.interiorKey))
+            {
+                mask[index * 4] = 255;
+                mask[index * 4 + 1] = 255;
+                mask[index * 4 + 2] = 255;
+                mask[index * 4 + 3] = 255;
+            }
+        }
+        shape.mirrorMaskTexture = nfs::glide::device().createOverlayTexture(shape.width, shape.height, mask.data());
+        if (shape.mirrorMaskTexture == 0)
+        {
+            nfs::glide::device().destroyOverlayTexture(shape.texture);
+            shape.texture = 0;
+            return false;
+        }
+    }
     shape.textureGeneration = shape.texture != 0 ? generation : 0;
     return shape.texture != 0;
 }
@@ -1381,6 +1411,209 @@ nfs::glide::OverlayVertex makeVertex(float x, float y, float u, float v, std::ui
     return vertex;
 }
 
+/* Maps the native 640x480 cockpit artwork onto the active overlay content.
+ * On wide mode-3 frames the central 4:3 area keeps uniform proportions while
+ * the dashboard side panels stretch to fill the window; mirrors stay in the
+ * window corners at their natural proportions. On tall frames the cockpit
+ * fits the width and hugs the bottom edge. */
+struct CockpitLayout
+{
+    static constexpr float SPLIT_LEFT = 96.0F;
+    static constexpr float SPLIT_RIGHT = 548.0F;
+
+    float aspect = 1.0F;
+    float margin = 0.0F;
+    float leftScale = 1.0F;
+    float rightStart = SPLIT_RIGHT;
+    float rightScale = 1.0F;
+    bool wide = false;
+    bool narrow = false;
+
+    void configure(float overlayAspect)
+    {
+        *this = CockpitLayout{};
+        aspect = overlayAspect;
+        if (overlayAspect > 1.0001F)
+        {
+            wide = true;
+            const float inverse = 1.0F / aspect;
+            margin = 640.0F * (1.0F - inverse) * 0.5F;
+            const float leftDest = margin + SPLIT_LEFT * inverse;
+            leftScale = leftDest / SPLIT_LEFT;
+            const float rightDest = margin + SPLIT_RIGHT * inverse;
+            rightStart = rightDest;
+            rightScale = (640.0F - rightDest) / (640.0F - SPLIT_RIGHT);
+        }
+        else if (overlayAspect < 0.9999F)
+        {
+            narrow = true;
+        }
+        else
+        {
+            aspect = 1.0F;
+        }
+    }
+
+    float mapX(float x) const
+    {
+        if (!wide)
+        {
+            return x;
+        }
+        if (x <= SPLIT_LEFT)
+        {
+            return x * leftScale;
+        }
+        if (x >= SPLIT_RIGHT)
+        {
+            return rightStart + (x - SPLIT_RIGHT) * rightScale;
+        }
+        return margin + x / aspect;
+    }
+
+    float mapY(float y) const
+    {
+        if (narrow)
+        {
+            return 480.0F - (480.0F - y) * aspect;
+        }
+        return y;
+    }
+};
+
+CockpitLayout g_layout;
+
+using SolidPoint = std::pair<float, float>;
+
+std::size_t clipPolygonToX(
+    const std::array<SolidPoint, 16>& input,
+    std::size_t count,
+    std::array<SolidPoint, 16>& output,
+    float boundary,
+    bool keepGreater)
+{
+    if (count == 0)
+    {
+        return 0;
+    }
+
+    const auto inside = [boundary, keepGreater](const SolidPoint& point) {
+        return keepGreater ? point.first >= boundary : point.first <= boundary;
+    };
+    std::size_t outCount = 0;
+    auto append = [&](const SolidPoint& point) {
+        if (outCount > 0 && output[outCount - 1].first == point.first &&
+            output[outCount - 1].second == point.second)
+        {
+            return;
+        }
+        output[outCount++] = point;
+    };
+
+    SolidPoint previous = input[count - 1];
+    bool previousInside = inside(previous);
+    for (std::size_t index = 0; index < count; ++index)
+    {
+        const SolidPoint current = input[index];
+        const bool currentInside = inside(current);
+        if (currentInside != previousInside)
+        {
+            const float dx = current.first - previous.first;
+            const float t = dx != 0.0F ? (boundary - previous.first) / dx : 0.0F;
+            append(SolidPoint{boundary, previous.second + (current.second - previous.second) * t});
+        }
+        if (currentInside)
+        {
+            append(current);
+        }
+        previous = current;
+        previousInside = currentInside;
+    }
+    if (outCount > 1 && output[0].first == output[outCount - 1].first &&
+        output[0].second == output[outCount - 1].second)
+    {
+        --outCount;
+    }
+    return outCount;
+}
+
+std::size_t mapCockpitSolidQuadWithLayout(
+    const CockpitLayout& layout,
+    const std::array<float, 8>& source,
+    std::array<float, 48>& dest)
+{
+    std::array<SolidPoint, 16> polygon{};
+    for (std::size_t index = 0; index < 4; ++index)
+    {
+        polygon[index] = SolidPoint{source[index * 2], source[index * 2 + 1]};
+    }
+
+    std::size_t triangles = 0;
+    const auto emitPolygon = [&](const std::array<SolidPoint, 16>& points, std::size_t count) {
+        if (count < 3)
+        {
+            return;
+        }
+        const SolidPoint first{layout.mapX(points[0].first), layout.mapY(points[0].second)};
+        for (std::size_t index = 1; index + 1 < count && triangles < 8; ++index)
+        {
+            const SolidPoint second{layout.mapX(points[index].first), layout.mapY(points[index].second)};
+            const SolidPoint third{layout.mapX(points[index + 1].first), layout.mapY(points[index + 1].second)};
+            const std::size_t offset = triangles * 6;
+            dest[offset] = first.first;
+            dest[offset + 1] = first.second;
+            dest[offset + 2] = second.first;
+            dest[offset + 3] = second.second;
+            dest[offset + 4] = third.first;
+            dest[offset + 5] = third.second;
+            ++triangles;
+        }
+    };
+
+    if (!layout.wide)
+    {
+        emitPolygon(polygon, 4);
+        return triangles;
+    }
+
+    std::array<SolidPoint, 16> clipped{};
+    std::array<SolidPoint, 16> range{};
+    const std::size_t leftCount = clipPolygonToX(polygon, 4, clipped, CockpitLayout::SPLIT_LEFT, false);
+    emitPolygon(clipped, leftCount);
+
+    std::size_t centerCount = clipPolygonToX(polygon, 4, clipped, CockpitLayout::SPLIT_LEFT, true);
+    centerCount = clipPolygonToX(clipped, centerCount, range, CockpitLayout::SPLIT_RIGHT, false);
+    emitPolygon(range, centerCount);
+
+    const std::size_t rightCount = clipPolygonToX(polygon, 4, clipped, CockpitLayout::SPLIT_RIGHT, true);
+    emitPolygon(clipped, rightCount);
+    return triangles;
+}
+
+void drawTexturedQuad(
+    std::uint32_t texture,
+    float left,
+    float top,
+    float right,
+    float bottom,
+    float u0,
+    float v0,
+    float u1,
+    float v1,
+    std::int32_t mirrorTarget,
+    std::uint32_t mirrorMaskTexture = 0)
+{
+    const nfs::glide::OverlayVertex vertices[6] = {
+        makeVertex(left, top, u0, v0, 255, 255, 255, 255),
+        makeVertex(right, top, u1, v0, 255, 255, 255, 255),
+        makeVertex(right, bottom, u1, v1, 255, 255, 255, 255),
+        makeVertex(left, top, u0, v0, 255, 255, 255, 255),
+        makeVertex(right, bottom, u1, v1, 255, 255, 255, 255),
+        makeVertex(left, bottom, u0, v1, 255, 255, 255, 255),
+    };
+    nfs::glide::device().drawOverlay(texture, mirrorMaskTexture, vertices, 6, mirrorTarget);
+}
+
 void drawSprite(Asset& asset, Shape& shape, std::int32_t x, std::int32_t y, std::int32_t mirrorTarget = -1)
 {
     if (!ensureTexture(asset, shape))
@@ -1389,17 +1622,66 @@ void drawSprite(Asset& asset, Shape& shape, std::int32_t x, std::int32_t y, std:
     }
     const float left = static_cast<float>(x);
     const float top = static_cast<float>(y);
-    const float right = left + static_cast<float>(shape.width);
-    const float bottom = top + static_cast<float>(shape.height);
-    const nfs::glide::OverlayVertex vertices[6] = {
-        makeVertex(left, top, 0.0F, 0.0F, 255, 255, 255, 255),
-        makeVertex(right, top, 1.0F, 0.0F, 255, 255, 255, 255),
-        makeVertex(right, bottom, 1.0F, 1.0F, 255, 255, 255, 255),
-        makeVertex(left, top, 0.0F, 0.0F, 255, 255, 255, 255),
-        makeVertex(right, bottom, 1.0F, 1.0F, 255, 255, 255, 255),
-        makeVertex(left, bottom, 0.0F, 1.0F, 255, 255, 255, 255),
-    };
-    nfs::glide::device().drawOverlay(shape.texture, vertices, 6, mirrorTarget);
+    const float sourceRight = left + static_cast<float>(shape.width);
+    const float sourceBottom = top + static_cast<float>(shape.height);
+
+    if (mirrorTarget >= 0 && g_layout.wide)
+    {
+        const float width = static_cast<float>(shape.width) / g_layout.aspect;
+        const float height = static_cast<float>(shape.height);
+        const bool leftSide = left + static_cast<float>(shape.width) * 0.5F < 320.0F;
+        const float destLeft = leftSide
+            ? left / g_layout.aspect
+            : 640.0F - (640.0F - sourceRight) / g_layout.aspect - width;
+        drawTexturedQuad(
+            shape.texture,
+            destLeft,
+            g_layout.mapY(top),
+            destLeft + width,
+            g_layout.mapY(top + height),
+            0.0F,
+            0.0F,
+            1.0F,
+            1.0F,
+            mirrorTarget,
+            shape.mirrorMaskTexture);
+        return;
+    }
+
+    std::array<float, 4> breakpoints{left, sourceRight, 0.0F, 0.0F};
+    std::size_t breakpointCount = 2;
+    if (g_layout.wide)
+    {
+        if (left < CockpitLayout::SPLIT_LEFT && sourceRight > CockpitLayout::SPLIT_LEFT)
+        {
+            breakpoints[breakpointCount++] = CockpitLayout::SPLIT_LEFT;
+        }
+        if (left < CockpitLayout::SPLIT_RIGHT && sourceRight > CockpitLayout::SPLIT_RIGHT)
+        {
+            breakpoints[breakpointCount++] = CockpitLayout::SPLIT_RIGHT;
+        }
+        std::sort(breakpoints.begin(), breakpoints.begin() + static_cast<std::ptrdiff_t>(breakpointCount));
+    }
+
+    const float destTop = g_layout.mapY(top);
+    const float destBottom = g_layout.mapY(sourceBottom);
+    for (std::size_t i = 0; i + 1 < breakpointCount; ++i)
+    {
+        const float sliceLeft = breakpoints[i];
+        const float sliceRight = breakpoints[i + 1];
+        drawTexturedQuad(
+            shape.texture,
+            g_layout.mapX(sliceLeft),
+            destTop,
+            g_layout.mapX(sliceRight),
+            destBottom,
+            (sliceLeft - left) / static_cast<float>(shape.width),
+            0.0F,
+            (sliceRight - left) / static_cast<float>(shape.width),
+            1.0F,
+            mirrorTarget,
+            mirrorTarget >= 0 ? shape.mirrorMaskTexture : 0);
+    }
 }
 
 void drawSolidQuad(
@@ -1416,15 +1698,26 @@ void drawSolidQuad(
     std::uint8_t blue,
     std::uint8_t alpha)
 {
-    const nfs::glide::OverlayVertex vertices[6] = {
-        makeVertex(x0, y0, 0.0F, 0.0F, red, green, blue, alpha),
-        makeVertex(x1, y1, 1.0F, 0.0F, red, green, blue, alpha),
-        makeVertex(x2, y2, 1.0F, 1.0F, red, green, blue, alpha),
-        makeVertex(x0, y0, 0.0F, 0.0F, red, green, blue, alpha),
-        makeVertex(x2, y2, 1.0F, 1.0F, red, green, blue, alpha),
-        makeVertex(x3, y3, 0.0F, 1.0F, red, green, blue, alpha),
-    };
-    nfs::glide::device().drawOverlay(0, vertices, 6, -1);
+    const std::array<float, 8> source{x0, y0, x1, y1, x2, y2, x3, y3};
+    std::array<float, 48> transformed{};
+    const std::size_t triangleCount = mapCockpitSolidQuadWithLayout(g_layout, source, transformed);
+    std::array<nfs::glide::OverlayVertex, 24> vertices{};
+    for (std::size_t index = 0; index < triangleCount * 3; ++index)
+    {
+        vertices[index] = makeVertex(
+            transformed[index * 2],
+            transformed[index * 2 + 1],
+            0.0F,
+            0.0F,
+            red,
+            green,
+            blue,
+            alpha);
+    }
+    if (triangleCount != 0)
+    {
+        nfs::glide::device().drawOverlay(0, 0, vertices.data(), triangleCount * 3, -1);
+    }
 }
 
 void drawLine(float x1, float y1, float x2, float y2, float halfWidth, std::uint8_t red, std::uint8_t green, std::uint8_t blue)
@@ -1662,6 +1955,8 @@ public:
         {
             return;
         }
+
+        g_layout.configure(nfs::glide::device().overlayAspectFactor());
 
         auto show = [&](const char* name, std::int32_t offsetX = 0, std::int32_t offsetY = 0) -> Shape* {
             const auto found = m_asset.shapes.find(name);
@@ -1922,6 +2217,20 @@ void adjustCockpitCameraOrientation(std::int32_t* matrix)
     }
 }
 
+}
+
+}
+
+namespace nfs::game {
+
+std::size_t mapCockpitSolidQuad(
+    float overlayAspect,
+    const std::array<float, 8>& source,
+    std::array<float, 48>& dest)
+{
+    CockpitLayout layout;
+    layout.configure(overlayAspect);
+    return mapCockpitSolidQuadWithLayout(layout, source, dest);
 }
 
 }
