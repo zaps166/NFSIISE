@@ -23,13 +23,13 @@ def syncBundledTextAssets = tasks.register('syncBundledTextAssets', Sync) {
 }
 
 android {
-    namespace = 'org.zaps166.NFSIISE'
+    namespace = 'io.github.zaps166.NFSIISE'
     compileSdk = 36
     buildToolsVersion = '35.0.0'
     ndkVersion = '27.3.13750724'
 
     defaultConfig {
-        applicationId = 'org.zaps166.NFSIISE'
+        applicationId = 'io.github.zaps166.NFSIISE'
         minSdk = 25
         targetSdk = 36
         versionCode = 1

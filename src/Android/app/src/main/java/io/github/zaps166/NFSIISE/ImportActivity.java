@@ -1,4 +1,4 @@
-package org.zaps166.NFSIISE;
+package io.github.zaps166.NFSIISE;
 
 import android.app.Activity;
 import android.app.AlertDialog;

@@ -7,8 +7,8 @@
         android:shortcutShortLabel="@string/shortcut_import_short"
         android:shortcutLongLabel="@string/shortcut_import_long">
         <intent
-            android:action="org.zaps166.NFSIISE.action.IMPORT_DATA"
-            android:targetPackage="org.zaps166.NFSIISE"
-            android:targetClass="org.zaps166.NFSIISE.ImportActivity" />
+            android:action="io.github.zaps166.NFSIISE.action.IMPORT_DATA"
+            android:targetPackage="io.github.zaps166.NFSIISE"
+            android:targetClass="io.github.zaps166.NFSIISE.ImportActivity" />
     </shortcut>
 </shortcuts>

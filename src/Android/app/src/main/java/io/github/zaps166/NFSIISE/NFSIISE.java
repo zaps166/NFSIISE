@@ -1,4 +1,4 @@
-package org.zaps166.NFSIISE;
+package io.github.zaps166.NFSIISE;
 
 import android.os.Bundle;
 import android.util.Log;
