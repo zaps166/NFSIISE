@@ -1,6 +1,6 @@
 cmake_minimum_required(VERSION 3.16)
 
-project(nfs2se VERSION 2.0.0 LANGUAGES CXX)
+project(nfs2se VERSION 2.0.4 LANGUAGES CXX)
 
 if(WIN32)
     enable_language(RC)
